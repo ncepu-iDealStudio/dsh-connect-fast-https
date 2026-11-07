@@ -1,0 +1,12 @@
+# Register the fast-https server management plugin.
+#
+# The plugin mounts into the current profile and registers its agent tools on
+# the Host. Server targets themselves are not written here: they hold
+# credentials and per-machine paths, so they are edited in the plugin's own
+# Config through the configuration editor rather than in this patch.
+#
+# Start with an empty 'servers' list, then add targets either through
+# 'fast_https_server' tool calls or the plugin's configuration row.
+- insert:
+    - id: connect-fast-https
+      name: dsh-connect-fast-https

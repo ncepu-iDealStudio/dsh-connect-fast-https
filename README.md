@@ -4,7 +4,9 @@
 
 DeepSeek Harness 插件（bundle），让 Agent 通过对话管理自研的 **fast-https Web 服务器**：连接、读写配置、查看日志、监控状态、启停服务。
 
-> 当前阶段：**可加载的工程骨架**。插件能在真实 DSH profile 中挂载并注册工具，本地访问链路已通过集成测试；与 fast-https 产品自身的 API 对接仍待协议文档（见 [路线图](docs/ROADMAP.md)）。
+> 当前阶段：**需求与设计讨论**。现有代码是调研期的可行性探针，用于验证 DSH 插件机制，**不代表最终方案**。
+>
+> 需求清单与待决问题见 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)。调研 fast-https `V1.5.0` 源码后，已确认若干架构级偏差（无 HTTP API、应调 CLI、配置是 JSONC），这些会改变实现方向。
 
 ## 它解决什么问题
 
@@ -122,16 +124,29 @@ lib/ssh-target.js     ssh 模式实现（ctx.subprocess + ssh）
 lib/service.js        服务器注册表与能力门禁
 lib/tools.js          Agent 工具注册
 test/                 单元 + 集成 + 挂载冒烟测试
-docs/                 架构、配置、权限模型、路线图
+docs/                 设计与需求文档（见下表）
+docs/reference/       fast-https 2.0 设计稿（已废弃，仅作参考）
 ```
 
-架构细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+### 文档索引
+
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [需求清单与待决问题](docs/REQUIREMENTS.md) | 7 组需求 + 11 个待决问题，含源码依据 | ✅ **当前有效** |
+| [无侵入约束下的能力边界](docs/CAPABILITY-BOUNDARY.md) | 能做/做不到什么，穷举可用手段 | ✅ **当前有效** |
+| [远程工作区设计要点](docs/REMOTE-WORKSPACE.md) | SSH 远程操作的七个坑 | ✅ **当前有效** |
+| [配置参考](docs/CONFIGURATION.md) | 字段说明 | ⚠️ 部分过时 |
+| [架构](docs/ARCHITECTURE.md) | 探针实现说明 | ⚠️ 含已推翻的设计 |
+| [路线图](docs/ROADMAP.md) | 旧规划 | ❌ 已过时 |
+| [fast-https 2.0 设计稿](docs/reference/fast-https-product-design-2.0.md) | 上游方案 | ❌ 已废弃 |
 
 ## 已知限制
 
 - **密码认证未实现。** SSH 只能走私钥或 ssh-agent。
-- **配置写入不做语义校验。** 插件按原样写入你给的内容，不解析 fast-https 的配置语法。产品级 schema 校验待协议确定后补。
-- **尚未对接产品 HTTP API。** `apiBaseUrl` / `apiTokenEnv` 字段已预留但未使用。
+- **配置写入不做语义校验。** 插件按原样写入你给的内容，不解析 fast-https 的 JSONC 语法——这会**丢失注释**。设计上应改为字段级修改。
+- **`apiBaseUrl` / `apiTokenEnv` 是错误假设。** fast-https 没有 HTTP 管理 API，这两个字段应删除。
+- **自造 `systemctl` / `docker` 命令**。fast-https 已有完整 CLI（`start`/`stop`/`reload`/`status`），应调用它而非自己合成命令。
+- **要求手填 `configDir` / `logDir`**。fast-https 提供 `config path --json`，路径应自动发现。
 - **无 Web UI。** Client 模块为空，仅保证 bundle 声明有效。
 - **SSH 文件读写用 `find`/`cat`/`base64`。** 依赖远端有 GNU coreutils；BusyBox 环境需调整。
 

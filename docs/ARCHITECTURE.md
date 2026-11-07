@@ -1,5 +1,13 @@
 # 架构
 
+> ⚠️ **本文描述的是调研期探针实现**（2026-11-07 之前）。调研 fast-https 源码后，
+> 其中若干设计已被推翻（见文末「已被推翻的设计」）。
+>
+> 当前有效的约束与方向见：
+> - [需求清单与待决问题](REQUIREMENTS.md)
+> - [无侵入约束下的能力边界](CAPABILITY-BOUNDARY.md)
+> - [远程工作区设计要点](REMOTE-WORKSPACE.md)
+
 ## 目标
 
 把「运维一台 fast-https Web 服务器」拆成 Agent 可组合的小动作，并保证同一套动作既能被对话调用，也能在将来被 Web UI 调用。
@@ -29,7 +37,8 @@
 **为什么这样切。**
 
 - 工具层必须薄。`defineTool` 的 `execute` 一旦塞进业务逻辑，Web UI 想复用就得复制一份，两份迟早不一致。
-- `Target` 是唯一的传输抽象点。新增访问方式（比如产品自带的 HTTP API、或服务器上装一个 agent）只需要再实现一个 `Target`，工具层和配置层不动。
+- `Target` 是唯一的传输抽象点。新增访问方式只需要再实现一个 `Target`，工具层和配置层不动。
+  > ⚠️ 注意：这个抽象本身仍成立，但**具体的传输实现**需要重做——见文末「已被推翻的设计」。
 - 能力门禁放在 `ServerRegistry` 而不是工具里。`requireCapability()` 在发起任何 IO 之前拒绝，因此「配置写权限没开」不会先连上服务器再失败。
 
 ## Target 契约
@@ -103,4 +112,16 @@
 
 ## 待定
 
-见 [ROADMAP.md](ROADMAP.md)。其中最关键的一项是：fast-https 自己的 HTTP API 是否可用。如果可用，`apiBaseUrl` / `apiTokenEnv` 会接成第三个 `Target`，监控数据不再依赖解析日志。
+见 [REQUIREMENTS.md](REQUIREMENTS.md) 的待决问题。
+
+## 已被推翻的设计
+
+调研 fast-https `V1.5.0` 源码后，以下设计已确认是错的：
+
+| 原设计 | 问题 | 正确方向 |
+|---|---|---|
+| 预留 `apiBaseUrl` / `apiTokenEnv`，设想接 HTTP API | **fast-https 没有 HTTP 管理 API**，且已排除新增（D5） | 删除这两个字段 |
+| 自己合成 `systemctl` / `docker` 命令 | fast-https 有完整 CLI | 改为调用 `fast-https start/stop/reload/status` |
+| 要求用户手填 `configDir` / `logDir` | 有 `config path --json` | 自动发现，并二次修正 `log_root` |
+| 整份覆盖写配置 | 配置是 JSONC，会丢注释 | 字段级修改（`jsonc.PatchMember` 范式） |
+| 假设能拿到活动连接数/时延 | 无计数出口 | **接受做不到**，用日志近似并标注精度 |

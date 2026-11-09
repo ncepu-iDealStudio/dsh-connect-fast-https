@@ -134,6 +134,7 @@ docs/reference/       fast-https 2.0 设计稿（已废弃，仅作参考）
 |---|---|---|
 | [需求清单与待决问题](docs/REQUIREMENTS.md) | 7 组需求 + 11 个待决问题，含源码依据 | ✅ **当前有效** |
 | [无侵入约束下的能力边界](docs/CAPABILITY-BOUNDARY.md) | 能做/做不到什么，穷举可用手段 | ✅ **当前有效** |
+| [方案的固有限制](docs/LIMITATIONS.md) | 15 条局限，含日志注入风险 | ✅ **当前有效** |
 | [远程工作区设计要点](docs/REMOTE-WORKSPACE.md) | SSH 远程操作的七个坑 | ✅ **当前有效** |
 | [配置参考](docs/CONFIGURATION.md) | 字段说明 | ⚠️ 部分过时 |
 | [架构](docs/ARCHITECTURE.md) | 探针实现说明 | ⚠️ 含已推翻的设计 |

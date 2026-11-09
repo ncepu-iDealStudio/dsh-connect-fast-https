@@ -2,15 +2,17 @@
 
 [English](README.en.md) | 中文
 
-DeepSeek Harness 插件（bundle），让 Agent 通过对话管理自研的 **fast-https Web 服务器**：连接、读写配置、查看日志、监控状态、启停服务。
+DeepSeek Harness 插件（bundle），让 Agent 通过对话管理自研的 **fast-https Web 服务器**。
 
-> 当前阶段：**需求与设计讨论**。现有代码是调研期的可行性探针，用于验证 DSH 插件机制，**不代表最终方案**。
+> 当前代码仍是可挂载的探针。编码以 [开发落地计划](docs/fast-https-DSH-Plugin开发落地计划.md) 为准，设计边界见 [技术设计与开发规范](docs/fast-https-DSH-Plugin技术设计与开发规范.md)。
 >
-> 需求清单与待决问题见 [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)。调研 fast-https `V1.5.0` 源码后，已确认若干架构级偏差（无 HTTP API、应调 CLI、配置是 JSONC），这些会改变实现方向。
+> 2026-11-09 已确认：规范取代「无侵入、插件直接写配置」；Skill 与人工审批在本插件内配置和修改；CLI 已有的操作走 CLI，敏感、复杂、可能需要回滚的操作走 Management API。
+>
+> 下面安装、配置和工具表描述的是**仓库里现有的探针**，不是目标行为。
 
 ## 它解决什么问题
 
-fast-https 是自研产品，它的运维动作长期依赖人工登录服务器、翻配置文件、tail 日志、手动 restart。本插件把这些动作变成模型可直接调用的工具，并让 Agent 在一次对话里完成「看日志 → 定位配置项 → 改配置 → 重启 → 复验」这样的闭环。
+fast-https 是自研产品。本插件让管理员用自然语言查询状态、阅读日志、生成变更方案，并在插件内预先写好的审批步骤完成之后，调用 fast-https 已有的 CLI 或 Management API。插件不直接改正式配置，也不承担 7×24 监控。
 
 ## 两种访问模式
 
@@ -86,20 +88,24 @@ fast-https 是自研产品，它的运维动作长期依赖人工登录服务器
 
 ### 安全约定
 
+下列约定描述**当前探针代码**。目标行为以落地计划为准：正式配置不由插件覆盖写入；审批规则预先写在插件内，模型自填的 `confirm: true` 不算授权；回滚类变更走 Management API。
+
 - **凭据不进配置。** SSH 密码/私钥口令用 `passwordEnv` / `passphraseEnv` 写凭据键名，值存 DSH credential store。当前版本不支持密码认证，只支持私钥或 ssh-agent——把密码塞进 argv 会泄漏到进程列表。
 - **默认最小权限。** `allow.writeConfig` 和 `allow.lifecycle` 默认 `false`，需要显式打开。
-- **写操作需二次确认。** `fast_https_config` 与 `fast_https_lifecycle` 的写/启停动作要求 `confirm: true`，且该值应在用户明确同意后才设置。
+- **探针中的写操作要求 `confirm: true`。** 这是模型自己传入的参数，落地时要换成插件内的审批步骤。
 - **路径不出根。** 所有路径相对 `config`/`log`/`data` 三个根解析，绝对路径与 `..` 一律拒绝。
-- **改配置先备份。** `backupBeforeWrite` 默认 `true`，原文件保留为 `<file>.dsh-backup`。
+- **探针改配置会先备份。** `backupBeforeWrite` 默认 `true`，原文件保留为 `<file>.dsh-backup`。目标设计里备份和回滚归 Management Core。
 
 ## Agent 工具
+
+下表是当前探针注册的工具，落地计划会替换它们。
 
 | 工具 | 作用 |
 |---|---|
 | `fast_https_server` | `list` 列出服务器与能力；`probe` 验证连接与目录可达 |
 | `fast_https_files` | `list` 浏览目录，`read` 读取单个配置文件或日志 |
-| `fast_https_config` | 整体替换一个配置文件（需 `confirm`） |
-| `fast_https_lifecycle` | `start` / `stop` / `restart` / `status`（改动类需 `confirm`） |
+| `fast_https_config` | 整体替换一个配置文件（需 `confirm`）。目标设计删除这条写入口 |
+| `fast_https_lifecycle` | `start` / `stop` / `restart` / `status`（改动类需 `confirm`）。目标设计改为调用 fast-https CLI |
 
 设计原则：**业务逻辑写在 `lib/service.js` 与 transport 里，工具只做参数校验和渲染**。这样将来 Web UI 的操作按钮和 Agent 工具调用的是同一份实现。
 
@@ -124,32 +130,32 @@ lib/ssh-target.js     ssh 模式实现（ctx.subprocess + ssh）
 lib/service.js        服务器注册表与能力门禁
 lib/tools.js          Agent 工具注册
 test/                 单元 + 集成 + 挂载冒烟测试
-docs/                 设计与需求文档（见下表）
-docs/reference/       fast-https 2.0 设计稿（已废弃，仅作参考）
+docs/                 设计、落地计划与仍有效的参考（见下表）
 ```
 
 ### 文档索引
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
-| [需求清单与待决问题](docs/REQUIREMENTS.md) | 7 组需求 + 11 个待决问题，含源码依据 | ✅ **当前有效** |
-| [无侵入约束下的能力边界](docs/CAPABILITY-BOUNDARY.md) | 能做/做不到什么，穷举可用手段 | ✅ **当前有效** |
-| [方案的固有限制](docs/LIMITATIONS.md) | 15 条局限，含日志注入风险 | ✅ **当前有效** |
-| [远程工作区设计要点](docs/REMOTE-WORKSPACE.md) | SSH 远程操作的七个坑 | ✅ **当前有效** |
-| [配置参考](docs/CONFIGURATION.md) | 字段说明 | ⚠️ 部分过时 |
-| [架构](docs/ARCHITECTURE.md) | 探针实现说明 | ⚠️ 含已推翻的设计 |
-| [路线图](docs/ROADMAP.md) | 旧规划 | ❌ 已过时 |
-| [fast-https 2.0 设计稿](docs/reference/fast-https-product-design-2.0.md) | 上游方案 | ❌ 已废弃 |
+| [开发落地计划](docs/fast-https-DSH-Plugin开发落地计划.md) | 分阶段实现步骤、服务端契约、测试检查规范 | ✅ **编码时参照** |
+| [技术设计与开发规范](docs/fast-https-DSH-Plugin技术设计与开发规范.md) | 产品定位、架构边界、安全与验收 | ✅ **设计基线** |
+| [需求清单与待决问题](docs/REQUIREMENTS.md) | 7 组需求 + 待决问题，含源码依据 | ⚠️ 源码事实仍有效；D4/D5 已被规范取代 |
+| [方案的固有限制](docs/LIMITATIONS.md) | 哪些局限仍然有效，哪些已随管理接口变化 | ⚠️ L2/L4/L5/L15 已按 2026-11-09 决策修订 |
+| [远程工作区设计要点](docs/REMOTE-WORKSPACE.md) | SSH 通道、Host Key、路径必须在目标机发现 | ⚠️ 通道仍有效；直接改配置已废止 |
+| [配置参考](docs/CONFIGURATION.md) | 当前探针的配置字段 | ⚠️ 描述现有代码，不是目标配置 |
 
 ## 已知限制
 
+这些是**当前探针代码**的限制。目标行为见落地计划，不在这里提前当成已经实现。
+
 - **密码认证未实现。** SSH 只能走私钥或 ssh-agent。
-- **配置写入不做语义校验。** 插件按原样写入你给的内容，不解析 fast-https 的 JSONC 语法——这会**丢失注释**。设计上应改为字段级修改。
-- **`apiBaseUrl` / `apiTokenEnv` 是错误假设。** fast-https 没有 HTTP 管理 API，这两个字段应删除。
-- **自造 `systemctl` / `docker` 命令**。fast-https 已有完整 CLI（`start`/`stop`/`reload`/`status`），应调用它而非自己合成命令。
-- **要求手填 `configDir` / `logDir`**。fast-https 提供 `config path --json`，路径应自动发现。
+- **探针会整文件覆盖配置，且不做语义校验。** 落地时删除这条写入口，正式配置只经 Management API apply。
+- **`apiBaseUrl` / `apiTokenEnv` 尚未按分流接入。** CLI 已有操作走 CLI；回滚类变更和 CLI 没有的 Runtime 走 Management API。
+- **自造 `systemctl` / `docker` 命令**。应改为调用 fast-https CLI。
+- **要求手填 `configDir` / `logDir`**。应改为 `config path --json` 自动发现。
 - **无 Web UI。** Client 模块为空，仅保证 bundle 声明有效。
 - **SSH 文件读写用 `find`/`cat`/`base64`。** 依赖远端有 GNU coreutils；BusyBox 环境需调整。
+- **还没有 `skills/`。** Skill 与审批规则将放在插件内维护。
 
 ## 参与贡献
 

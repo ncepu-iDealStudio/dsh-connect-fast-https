@@ -2,13 +2,17 @@
 
 English | [中文](README.md)
 
-A DeepSeek Harness plugin (bundle) that lets an Agent manage a self-hosted **fast-https web server** through conversation: connections, configuration files, logs, monitoring, and start/stop control.
+A DeepSeek Harness plugin (bundle) that lets an Agent manage a self-hosted **fast-https web server** through conversation.
 
-> Status: **loadable scaffold**. The bundle mounts in a real DSH profile and registers its tools, and the local access path is covered by integration tests. Wiring to the fast-https product's own API still waits on its protocol documentation — see [Roadmap](docs/ROADMAP.md).
+> Status: the code in this repository is still a loadable probe. Implementation follows the Chinese [开发落地计划](docs/fast-https-DSH-Plugin开发落地计划.md). The design baseline is [技术设计与开发规范](docs/fast-https-DSH-Plugin技术设计与开发规范.md).
+>
+> Confirmed on 2026-11-09: the old “do not change fast-https / the plugin writes config files” decision is retired. Skills and approval rules live in this plugin. Operations the CLI already provides go through the CLI. Sensitive, complex operations that may need rollback go through the Management API.
+>
+> The install, configuration, and tool sections below describe the probe that is checked in today.
 
 ## The problem it solves
 
-fast-https is in-house software. Operating it today means logging into the server, editing files by hand, tailing logs, and restarting by hand. This plugin turns those actions into tools a model can call, so one conversation can close the loop: read logs → find the setting → change it → restart → verify.
+fast-https is in-house software. This plugin lets an administrator ask questions, read logs, and propose changes in natural language. After the approval step defined in the plugin, it calls the fast-https CLI or the Management API. It does not write official config files itself, and it does not run 24×7 monitoring.
 
 ## Two access modes
 
@@ -125,13 +129,16 @@ test/                 Unit, integration, and mount smoke tests
 docs/                 Architecture, configuration, permissions, roadmap
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+See the Chinese [开发落地计划](docs/fast-https-DSH-Plugin开发落地计划.md) for the design that new work should follow.
 
 ## Known limitations
 
+These limits belong to the probe that is in the tree today. The landing plan is the target.
+
 - **No password authentication.** SSH is key or ssh-agent only.
-- **Configuration writes are not semantically validated.** The plugin writes exactly what it is given and does not parse fast-https syntax. Product-level schema validation waits on the protocol.
-- **The product HTTP API is not wired up.** `apiBaseUrl` / `apiTokenEnv` are reserved but unused.
+- **The probe overwrites config files and does not validate them.** That write path is to be removed. Official config changes that may need rollback go through the Management API.
+- **`apiBaseUrl` / `apiTokenEnv` are not wired to the confirmed split yet.** CLI operations stay on the CLI. Rollback-class changes, and runtime data the CLI does not expose, use the Management API.
+- **Lifecycle commands are still synthesized** (`systemctl` / `docker`) instead of calling the fast-https CLI.
 - **No Web UI.** The Client module is empty; it exists so the `dsh.client` declaration stays valid.
 - **SSH file access uses `find` / `cat` / `base64`.** That assumes GNU coreutils on the remote host; BusyBox needs different flags.
 

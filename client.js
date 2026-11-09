@@ -3,7 +3,7 @@
  *
  * The bundle declares `dsh.client`, so the profile expects an exported client
  * module. This version registers no slots: the manageable surface is the agent
- * tools, and a management panel is tracked in docs/ROADMAP.md. Keeping an empty
+ * tools. Keeping an empty
  * but valid registration means enabling the bundle never blanks a slot entry.
  *
  * @module dsh-connect-fast-https/client

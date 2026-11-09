@@ -1,5 +1,7 @@
 # 配置参考
 
+> **状态（2026-11-09）**：下文描述的是当前探针代码 `lib/config.js` 的字段，不是目标配置。目标见 [开发落地计划](./fast-https-DSH-Plugin开发落地计划.md) 步骤 3：路径由 `config path --json` 发现，启停走 CLI，回滚类变更和 CLI 没有的 Runtime 才使用 Management API。`backupBeforeWrite`、手填 `configDir` 和自造 `process.manager` 会在实现该步骤时退出主路径。
+
 配置 schema 在 `lib/config.js`。DSH 会在加载时校验，非法配置会让该行插件启动失败并在日志里给出字段路径。
 
 ## 顶层

@@ -1,5 +1,11 @@
 # 需求清单与待决问题
 
+> **状态（2026-11-09）**：实现以 [开发落地计划](./fast-https-DSH-Plugin开发落地计划.md) 和 [技术设计与开发规范](./fast-https-DSH-Plugin技术设计与开发规范.md) 为准。
+>
+> 已确认：D4、D5 废止，fast-https 已具备充足的 CLI 和管理操作接口；Skill 与人工审批在本插件内配置和修改；CLI 已有操作走 CLI，可能需要回滚的操作走 Management API。
+>
+> 下文对 `V1.5.0` 源码的事实记录仍可参考。其中「不改 fast-https」「没有 HTTP 管理 API」「由插件写配置」不再指导编码。
+
 > 阶段：需求讨论与方案设计。**本文不含实现**。
 > 版本：v0.1（初次调研后）
 > 依据：fast-https 仓库 `V1.5.0` 源码与 `docs/`，DSH `0.2.2-rc.1`。
@@ -11,14 +17,14 @@
 | # | 决策 | 状态 |
 |---|---|---|
 | D1 | **架构走方案 A**：DSH 插件作为 fast-https 的唯一控制面 | ✅ 已定（2026-11-07） |
-| D2 | 本阶段只做需求与设计，不写实现 | ✅ 已定 |
+| D2 | 本阶段只做需求与设计，不写实现 | ❌ 已结束。设计见规范，实现见落地计划 |
 | D3 | 目标服务器是自研 `fast-https`（Go，V1.5.0） | ✅ 已定 |
-| **D4** | **对 fast-https 完全无侵入**：不改源码、不加子命令、不加 HTTP 端点 | ✅ 已定（2026-11-07） |
-| **D5** | **fast-https 侧不实现任何外部操作接口** | ✅ 已定（2026-11-07） |
-| **D6** | 插件只用本地/远程工作区 + CLI 调用 | ✅ 已定（2026-11-07） |
-| **D7** | fast-https 自身的 2.0 方案**废弃**，参考文档已拷入 `docs/reference/` | ✅ 已定（2026-11-07） |
+| **D4** | **对 fast-https 完全无侵入** | ❌ 已废止（2026-11-09）。服务器已具备 CLI 和管理操作接口 |
+| **D5** | **fast-https 侧不实现任何外部操作接口** | ❌ 已废止（2026-11-09）。普通操作走 CLI，回滚类走 Management API |
+| **D6** | 插件通过本地或远程通道调用 CLI；需要回滚的操作调用 Management API | ✅ 已定（2026-11-09 修订） |
+| **D7** | fast-https 自身的 2.0 方案**废弃**，仓库内拷贝已删除 | ✅ 已定（2026-11-07） |
 
-> D4–D6 把可行性边界收得很紧。完整的能力矩阵见 [CAPABILITY-BOUNDARY.md](CAPABILITY-BOUNDARY.md)。
+> D4、D5 已废止。能力边界以落地计划第 1.1 节为准。
 
 ### D1 的连带后果（必须显式承认）
 
@@ -28,9 +34,9 @@ fast-https 的 [`agent-refactor-plan.md`](../../fast-https/docs/develop/plans/ag
 
 选方案 A 意味着：
 
-- fast-https 侧的 `agent` 计划**废弃**（D7 已确认），其状态栏、TODO 工具、快环/慢环、参数策略等设计**需要重新分配归属**（见 [CAPABILITY-BOUNDARY.md §3](CAPABILITY-BOUNDARY.md#3-原-20-设计的归属重新划分)）；
-- 「单一写入口」原则**依然成立**，入口从 `fast-https agent` 变成 **DSH 插件**；
-- 由于 D5 排除了 fast-https 侧接口，**唯一写入口的争议已自动消解**——fast-https 不再有能力写配置。
+- fast-https 侧的 `agent` 常驻控制面计划废弃（D7）。持续监控归独立 Monitor，不归本插件。
+- 「单一写入口」仍然成立。入口是 fast-https Management Core：需要回滚的变更经 Management API 进入，插件不直接写正式配置。
+- D5 已废止。fast-https 提供 CLI 和管理操作接口。
 
 ---
 
@@ -40,7 +46,7 @@ fast-https 的 [`agent-refactor-plan.md`](../../fast-https/docs/develop/plans/ag
 
 | 事实 | 依据 | 对需求的影响 |
 |---|---|---|
-| **没有 HTTP 管理 API** | 全仓无 admin/management API；`modules/` 下无控制面端点 | 不能"调接口"，只能调 CLI + 读写文件 |
+| **管理接口** | 2026-11-09 确认服务器已具备充足的 CLI 和管理操作接口。2026-11-07 对 `V1.5.0` 的调研曾认为没有 HTTP 管理 API | 普通操作走 CLI。可能需要回滚的变更走 Management API。插件不直接写正式配置 |
 | **没有内置探活端点** | 无 `healthz` / `/status` 路由 | 监控要么加端点，要么读日志，要么靠外部探测 |
 | **CLI 完整但无 `check`** | 8 个子命令：`start`/`stop`/`reload`/`status`/`version`/`acme`/`config`/`site`。AGENT.md 写的 `go run . check` 是旧说法 | 校验只能借 `reload`（客户端预检，失败不惊动进程） |
 | **`config path --json` 专为外部控制面设计** | `cmd/config_path.go` 注释明确写「给外部控制面一个稳定的取值入口」「外部控制面若要知道实际路径，用 `fast-https config path --json` 读取，不要自己判断装法」 | 路径**自动发现**，不应让用户手填 |
@@ -76,7 +82,7 @@ fast-https 的 [`agent-refactor-plan.md`](../../fast-https/docs/develop/plans/ag
 
 > **验收**：新服务器接入时，用户只需提供「本机/主机地址 + 认证方式」，其余路径自动得到；目标机上除 fast-https 本身外无额外依赖。
 
-> ⚠️ **R1.6/R1.7 是 D6 的直接推论**，也是"无侵入"能成立的关键：插件不能要求服务器侧部署任何东西。
+> **R1.6/R1.7**：目标机不安装 DSH。管理能力来自目标机上已有的 fast-https CLI 与 Management API。
 
 ### R2 配置读取与修改
 
@@ -135,15 +141,15 @@ fast-https 的 [`agent-refactor-plan.md`](../../fast-https/docs/develop/plans/ag
 
 ## 3. 待决问题
 
-按**阻塞程度**排序。D4–D6 已消解 Q1/Q3/Q4，并让 Q2 性质改变。
+按**阻塞程度**排序。Q1、Q3、Q4 已于 2026-11-09 关闭。Q2 的产品结论是插件不做快环。
 
-### ✅ 已由新约束消解
+### ✅ 已关闭
 
 | 原问题 | 结论 | 依据 |
 |---|---|---|
-| Q1 数据面缺口由谁补 | **不补**。fast-https 无侵入，插件接受"无活动连接数、无时延"的现实 | D4/D5 |
-| Q3 监控数据从哪来 | **只能读日志**（+ 可选主动探测）。回环状态接口方案作废 | D5 |
-| Q4 与 fast-https 团队确认写入口 | **不再需要**。fast-https 侧不提供任何写接口，"两个入口"的冲突自动消失 | D5 |
+| Q1 数据面缺口由谁补 | CLI 已有 runtime 则走 CLI，否则走 Management API 的只读接口。不再把「没有活动连接数」当作永久限制 | 落地计划 G3 |
+| Q3 监控数据从哪来 | 管理员当次查询用 CLI 或 Management API 的只读接口，并可读日志。7×24 采集归独立 Monitor，不归本插件 | 规范第 9.4 节 |
+| Q4 写入口在哪 | 单一写入口是 fast-https Management Core。需要回滚的变更经 Management API 进入。插件不直接写正式配置 | 落地计划 G1 |
 
 ### 🔴 Q2 快环不可行，如何处置？（性质已变）
 
@@ -155,7 +161,7 @@ fast-https 的 [`agent-refactor-plan.md`](../../fast-https/docs/develop/plans/ag
 | **Q2-b 重新定义为"快速路径的慢环"** | 保留秒级触发，但动作是"改配置 + reload"，明确不是内存调参 |
 | **Q2-c 暂缓** | 先不做任何自主调参，只做对话驱动的显式操作 |
 
-**建议 Q2-a**：诚实承认快环不可行。理由：无侵入前提下，秒级改配置 + reload 比内存调参重得多，且没有 TTL 临时黑名单能力；勉强做出来是个"四不像"，不如不做。
+**结论**：插件不做快环。持续监控归独立 Monitor。原先「无侵入所以无法内存调参」不再作为现行约束；即使 Management API 能提交配置变更，本插件也不做无人值守的秒级自动改参。
 
 ### 🟡 Q5 权限模型：本机 root 问题
 
@@ -202,17 +208,13 @@ fast-https 的 [`agent-refactor-plan.md`](../../fast-https/docs/develop/plans/ag
 
 ## 3.1 能力边界的完整矩阵
 
-见 [CAPABILITY-BOUNDARY.md](CAPABILITY-BOUNDARY.md)。核心结论：
-
-> **快环不可实现；活动连接数与响应时延无法获取；其余（配置读写、启停、日志分析、状态查询）均可做。**
+现行分流见落地计划第 1.1 节：CLI 已有操作走 CLI，可能需要回滚的操作走 Management API。快环仍不做，它属于独立 Monitor，不属于本插件。
 
 ---
 
 ## 4. 建议的下一步
 
-1. **你先回答 Q1–Q5**（尤其 Q1、Q2、Q4，它们决定可行性边界）。
-2. 我据此产出**详细设计**：模块划分、接口契约、数据流、错误语义、测试策略。
-3. 设计确认后，再谈是否推翻现有代码重写。
+设计与落地计划已经写完。下一步按 [开发落地计划](./fast-https-DSH-Plugin开发落地计划.md) 第 9 节执行，从 CLI 信封和只读工具开始。本文 Q1、Q3、Q4 随 D4、D5 一起关闭。Q2 的结论维持「插件不做快环」。
 
 ---
 
@@ -223,11 +225,9 @@ fast-https 的 [`agent-refactor-plan.md`](../../fast-https/docs/develop/plans/ag
 | 现有实现 | 位置 | 问题 | 依据 |
 |---|---|---|---|
 | 自己合成 `systemctl` / `docker` 命令 | `lib/transport.js:76-80` | 应调 fast-https CLI | R3.6 |
-| 预留 `apiBaseUrl` / `apiTokenEnv` | `lib/config.js:79,81` | fast-https **没有** HTTP API，字段是空想 | 事实表第 1 行 |
+| 预留 `apiBaseUrl` / `apiTokenEnv` | `lib/config.js:79,81` | 探针期字段尚未按 G3 接入。回滚类变更和 CLI 没有的 Runtime 使用 Management API | 落地计划第 1.1 节 |
 | 整份覆盖写配置 | `lib/local-target.js` `writeFile` | 会丢失 JSONC 注释与字段顺序 | R2.2 |
 | 要求用户手填 `configDir`/`logDir` | `lib/config.js:25,27` | 应调 `config path --json` 自动发现 | R1.3 |
 | `lifecycleCommand` 的 `manager` 枚举 | `lib/transport.js:70-85` | 该枚举本身就是错的方向——应改为「调 CLI」 | R3.6 |
 
-**建议**：设计定稿后再决定是改造还是重写。在此之前不继续堆功能。
-
-> 注：这五处都属于**架构级偏差**，不是细节修补。若最终设计确认「调 CLI + 字段级 JSONC 修改 + 自动发现路径」，现有 `lib/` 的结构需要重排，很可能不是增量改造能解决的。
+**现行方向**：改造 `lib/`，使查询和启停走 CLI，需要回滚的变更走 Management API，路径用 `config path --json` 发现。插件不直接覆盖正式配置。具体步骤见落地计划，不在本文展开。

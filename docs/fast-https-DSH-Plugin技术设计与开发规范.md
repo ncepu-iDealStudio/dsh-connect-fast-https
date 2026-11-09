@@ -16,6 +16,14 @@
 
 版本：1.0　|　文档性质：技术设计与开发规范　|　适用对象：fast-https DSH Plugin 开发及 AI 编程工具
 
+> **2026-11-09 决策，优先于下文冲突句。** 详见 [开发落地计划](./fast-https-DSH-Plugin开发落地计划.md) 第 1.1 节。
+>
+> 1. 规范正式取代「对 fast-https 无侵入、由插件直接写配置」。服务器已经具备充足的 CLI 和管理操作接口。
+> 2. Skill 与人工审批在本插件内预先配置，并在插件仓库中修改。
+> 3. CLI 已经具备的操作直接走 CLI。敏感、复杂、可能需要回滚的操作走 Management API。Runtime 在 CLI 已有时走 CLI，否则走 Management API 的只读接口。
+>
+> 因此，下文「配置 apply 调用 CLI」「Management API 只做只读内存态」改为：apply、rollback 以及需要回滚的证书和站点变更走 Management API；普通查询、检查和服务启停仍走 CLI。
+
 ## 1. 项目定位与建设目标
 
 ### 1.1 项目背景
@@ -184,11 +192,11 @@ DSH Plugin 不应该绕过 CLI，直接修改 fast-https 的正式配置文件�
 
 配置校验、配置应用、回滚、证书更新等操作应由 fast-https 自身管理模块负责。
 
-原则三：Management API 只补充必要能力。
+原则三：Management API 承担敏感复杂操作，并补充 CLI 没有的内存态。
 
-对于 CLI 无法高效、可靠获取的内存态信息，例如活动连接数、实时请求统计、运行时健康状态，可以通过 Management API 提供。
+CLI 已经具备的查询、检查和服务启停直接走 CLI。配置 apply、rollback，以及其他失败后可能要回滚的变更走 Management API。活动连接数、实时请求统计、运行时健康状态在 CLI 已有时走 CLI，否则走 Management API 的只读接口。
 
-不需要为了 DSH Plugin 再开发一套庞大的 REST API。
+不需要为了 DSH Plugin 把 CLI 已有命令再做成一套 REST API。
 
 原则四：DSH 不承担持续监控。
 
@@ -323,8 +331,8 @@ config rollback
 
 - 展示最终变更内容；
 - 明确说明操作影响；
-- 请求管理员确认；
-- 调用 CLI 的配置应用接口；
+- 请求管理员确认（审批规则预先写在本插件内）；
+- 调用 Management API 的配置应用接口；
 - 查询操作执行状态；
 - 验证配置是否真正生效；
 - 返回最终结果。
@@ -853,7 +861,7 @@ Agent 理解修改意图
 请求管理员确认
           │
           ▼
-调用 fast-https CLI apply
+调用 Management API apply
           │
           ▼
 Management Core 执行事务
@@ -987,7 +995,7 @@ Schedule 适合低频、非关键性的周期性辅助任务，例如：
 
 ## 10. Management API 设计边界
 
-Management API 的目标不是重复建设一套完整管理接口，而是解决 CLI 不适合提供的能力。
+Management API 承担两类能力：CLI 不适合提供的实时状态，以及敏感、复杂、可能需要回滚的变更。查询类命令 CLI 已经具备时，不在 API 上重复实现。
 
 ### 10.1 建议优先提供的接口
 
@@ -1185,7 +1193,7 @@ DSH Plugin 可以部署在管理员使用的 DSH Host 环境中。
 - 运行结果验证；
 - 配置版本和回滚。
 
-前提是 fast-https CLI 和 Management Core 已经具备可靠的配置事务能力。
+前提是 Management API 与 Management Core 已经具备可靠的配置事务能力。校验和 diff 仍走 CLI。
 
 ### 阶段三：站点与证书管理
 
@@ -1240,11 +1248,11 @@ DSH Plugin 可以部署在管理员使用的 DSH Host 环境中。
 | 配置事务和回滚               | 写操作前必须   | 防止配置损坏             |
 | operation 状态查询        | 重要操作前必须  | 处理连接中断和不确定结果       |
 | 审计能力                  | 高风险操作前必须 | 追踪管理行为             |
-| Management API        | 视需求      | 仅在 CLI 无法满足状态查询时开发 |
+| Management API        | 写操作前必须   | 承担需要回滚的变更；CLI 没有的 Runtime 也走这里 |
 
 建议先完成 fast-https CLI 的只读管理能力，再开发 DSH Plugin。
 
-如果 CLI 的配置 apply、回滚、证书操作尚不可靠，插件可以先提供查询和诊断，不应提前开放这些写操作。
+如果 Management API 的配置 apply、回滚、证书操作尚不可靠，插件可以先提供查询和诊断，不应提前开放这些写操作。
 
 ## 16. 推荐项目目录结构
 
@@ -1348,9 +1356,9 @@ DSH + SSH Workspace + fast-https 专用 CLI + 少量原生 Management API
 
 - DSH 负责理解、规划、编排和授权；
 - SSH Workspace 负责连接与远程访问；
-- CLI 负责提供稳定的业务管理入口；
+- CLI 负责已经具备的查询、检查和服务启停；
 - Management Core 负责配置事务、证书、回滚和操作状态；
-- Management API 负责补充必要的实时运行状态查询；
+- Management API 负责需要回滚的变更，以及 CLI 尚未提供的实时运行状态查询；
 - Monitor 负责独立的持续监控、异常检测和告警。
 
 其中，最重要的工程原则是：

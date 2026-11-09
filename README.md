@@ -73,7 +73,7 @@ fast-https 是自研产品。本插件让管理员用自然语言查询状态、
           logDir: /opt/fast-https/logs
         ssh:
           host: 203.0.113.10
-          user: root
+          user: fasthttps-ops
           privateKeyPath: /home/ubuntu/.ssh/id_ed25519
         process:
           manager: docker
@@ -88,24 +88,27 @@ fast-https 是自研产品。本插件让管理员用自然语言查询状态、
 
 ### 安全约定
 
-下列约定描述**当前探针代码**。目标行为以落地计划为准：正式配置不由插件覆盖写入；审批规则预先写在插件内，模型自填的 `confirm: true` 不算授权；回滚类变更走 Management API。
+下列约定描述当前代码：正式配置不由插件写入；阶段一没有变更工具。模型自填的 `confirm: true` 不会出现在工具参数里，也不算授权。回滚类变更留到 Management API。
 
 - **凭据不进配置。** SSH 密码/私钥口令用 `passwordEnv` / `passphraseEnv` 写凭据键名，值存 DSH credential store。当前版本不支持密码认证，只支持私钥或 ssh-agent——把密码塞进 argv 会泄漏到进程列表。
-- **默认最小权限。** `allow.writeConfig` 和 `allow.lifecycle` 默认 `false`，需要显式打开。
-- **探针中的写操作要求 `confirm: true`。** 这是模型自己传入的参数，落地时要换成插件内的审批步骤。
+- **SSH 用户必须显式填写。** 默认是空字符串。远程模式缺少 `ssh.user` 时直接失败。
 - **路径不出根。** 所有路径相对 `config`/`log`/`data` 三个根解析，绝对路径与 `..` 一律拒绝。
-- **探针改配置会先备份。** `backupBeforeWrite` 默认 `true`，原文件保留为 `<file>.dsh-backup`。目标设计里备份和回滚归 Management Core。
+- **日志、配置和证书字段是不可信数据。** 工具结果会去掉私钥和 Token。
 
 ## Agent 工具
 
-下表是当前探针注册的工具，落地计划会替换它们。
+下表是当前注册的只读工具。配置 apply、回滚和服务启停尚未注册。
 
 | 工具 | 作用 |
 |---|---|
-| `fast_https_server` | `list` 列出服务器与能力；`probe` 验证连接与目录可达 |
-| `fast_https_files` | `list` 浏览目录，`read` 读取单个配置文件或日志 |
-| `fast_https_config` | 整体替换一个配置文件（需 `confirm`）。目标设计删除这条写入口 |
-| `fast_https_lifecycle` | `start` / `stop` / `restart` / `status`（改动类需 `confirm`）。目标设计改为调用 fast-https CLI |
+| `fast_https_server` | `list` 列出服务器；`probe` 检查连接；`info` 读取版本和 `config path` |
+| `fast_https_service` | `status` 读取服务状态 |
+| `fast_https_config` | `show` 查看配置；`test` 只校验，不写文件、不 reload |
+| `fast_https_site` | `list` / `show` 查询站点 |
+| `fast_https_cert` | `list` / `show` / `check` 查询证书，结果会去掉私钥 |
+| `fast_https_logs` | 按条数和条件读取 access / error 日志 |
+| `fast_https_runtime` | CLI 有 runtime 则走 CLI，否则在配置了 Management API 时走只读接口 |
+| `fast_https_files` | 相对配置根或日志根列出、读取文件 |
 
 设计原则：**业务逻辑写在 `lib/service.js` 与 transport 里，工具只做参数校验和渲染**。这样将来 Web UI 的操作按钮和 Agent 工具调用的是同一份实现。
 
@@ -146,16 +149,14 @@ docs/                 设计、落地计划与仍有效的参考（见下表）
 
 ## 已知限制
 
-这些是**当前探针代码**的限制。目标行为见落地计划，不在这里提前当成已经实现。
+这些是**当前代码**仍未完成的部分。阶段一的只读 CLI 路径已经接上。
 
-- **密码认证未实现。** SSH 只能走私钥或 ssh-agent。
-- **探针会整文件覆盖配置，且不做语义校验。** 落地时删除这条写入口，正式配置只经 Management API apply。
-- **`apiBaseUrl` / `apiTokenEnv` 尚未按分流接入。** CLI 已有操作走 CLI；回滚类变更和 CLI 没有的 Runtime 走 Management API。
-- **自造 `systemctl` / `docker` 命令**。应改为调用 fast-https CLI。
-- **要求手填 `configDir` / `logDir`**。应改为 `config path --json` 自动发现。
+- **密码认证未实现。** SSH 只能走私钥或 ssh-agent。账号需要显式填写，默认不再是 root。
+- **还没有 apply、回滚和启停工具。** 正式配置不由插件写入。这些要等 Management API 契约通过后才注册。
+- **`apiBaseUrl` 只在 CLI 没有 runtime 时用于只读查询。** 回滚类写入尚未接入。
 - **无 Web UI。** Client 模块为空，仅保证 bundle 声明有效。
-- **SSH 文件读写用 `find`/`cat`/`base64`。** 依赖远端有 GNU coreutils；BusyBox 环境需调整。
-- **还没有 `skills/`。** Skill 与审批规则将放在插件内维护。
+- **SSH 列目录和读文件使用 `ls` / `tail`。** 远端需要这些命令。
+- **Skill 在 `skills/`。** 审批规则写在 Skill 中。阶段一没有会执行变更的工具。
 
 ## 参与贡献
 

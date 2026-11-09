@@ -10,7 +10,7 @@
  * @module dsh-connect-fast-https/scripts/check
  */
 
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -73,13 +73,40 @@ for (const language of locales) {
 }
 
 // Syntax-check each source module without executing it.
-const sources = ['index.js', 'client.js', 'lib/config.js', 'lib/transport.js', 'lib/service.js', 'lib/tools.js', 'lib/local-target.js', 'lib/ssh-target.js']
+const sources = ['index.js', 'client.js', ...javascriptFiles(join(root, 'lib'), 'lib')]
 for (const relative of sources) {
   try {
     // eslint-disable-next-line no-new-func
     new Function(`return import(${JSON.stringify(`file://${join(root, relative)}`)})`)
   } catch (error) {
     fail(`${relative}: ${error.message}`)
+  }
+}
+
+function javascriptFiles(dir, prefix) {
+  /** @type {string[]} */
+  const files = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const relative = `${prefix}/${entry.name}`
+    if (entry.isDirectory()) files.push(...javascriptFiles(join(dir, entry.name), relative))
+    else if (entry.name.endsWith('.js')) files.push(relative)
+  }
+  return files
+}
+
+const skills = [
+  'fast-https-overview',
+  'fast-https-service',
+  'fast-https-config',
+  'fast-https-site-cert',
+  'fast-https-logs',
+  'fast-https-diagnose',
+]
+for (const skill of skills) {
+  try {
+    statSync(join(root, 'skills', skill, 'SKILL.md'))
+  } catch {
+    fail(`skills/${skill}/SKILL.md is missing`)
   }
 }
 

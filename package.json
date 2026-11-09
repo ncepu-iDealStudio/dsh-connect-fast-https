@@ -29,7 +29,8 @@
     "icon.svg",
     "lib",
     "locale",
-    "docs"
+    "docs",
+    "skills"
   ],
   "scripts": {
     "check": "node scripts/check.mjs",

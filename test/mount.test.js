@@ -53,15 +53,20 @@ test('the plugin exports a Loader identity and a required tools injection', () =
   assert.deepEqual(inject, ['tools'])
 })
 
-test('mounting registers every fast_https tool and disposes them', () => {
+test('mounting registers the read-only fast_https tools and disposes them', () => {
   const ctx = createContext()
   apply(ctx, config)
   assert.deepEqual([...ctx.registered.keys()].sort(), [
+    'fast_https_cert',
     'fast_https_config',
     'fast_https_files',
-    'fast_https_lifecycle',
+    'fast_https_logs',
+    'fast_https_runtime',
     'fast_https_server',
+    'fast_https_service',
+    'fast_https_site',
   ])
+  assert.equal(ctx.registered.has('fast_https_lifecycle'), false)
   ctx.teardown()
   assert.equal(ctx.registered.size, 0)
 })
@@ -82,8 +87,8 @@ test('fast_https_server list works with no configured servers', async () => {
   apply(ctx, config)
   const tool = ctx.registered.get('fast_https_server')
   const value = await tool.execute({ action: 'list' }, { signal: new AbortController().signal })
-  assert.deepEqual(value.servers, [])
-  assert.deepEqual(tool.output.render({ action: 'list' }, value), [{ type: 'text', text: '' }])
+  assert.deepEqual(value.data.servers, [])
+  assert.equal(value.success, true)
 })
 
 test('a missing server id is refused with an actionable message', async () => {
@@ -96,13 +101,14 @@ test('a missing server id is refused with an actionable message', async () => {
   )
 })
 
-test('a mutation without confirm is refused before touching the target', async () => {
+test('config apply is not a registered action', async () => {
   const ctx = createContext()
   apply(ctx, config)
   const tool = ctx.registered.get('fast_https_config')
+  assert.deepEqual(tool.parameters.properties.action.enum, ['show', 'test'])
   await assert.rejects(
-    () => tool.execute({ path: 'app.yml', content: 'x' }, { signal: new AbortController().signal }),
-    /confirm: true/,
+    () => tool.execute({ action: 'apply' }, { signal: new AbortController().signal }),
+    /action|enum|invalid|show/i,
   )
 })
 

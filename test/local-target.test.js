@@ -95,13 +95,7 @@ test('readFile truncates a file above the byte cap', async () => {
   assert.equal(file.truncated, true)
 })
 
-test('writeFile keeps a .dsh-backup copy of the previous content', async () => {
-  await target.writeFile('config', 'app.yml', 'listen: 8443\n', new AbortController().signal)
-  assert.equal(await readFile(join(root, 'conf', 'app.yml'), 'utf8'), 'listen: 8443\n')
-  assert.equal(await readFile(join(root, 'conf', 'app.yml.dsh-backup'), 'utf8'), 'listen: 443\n')
-})
-
-test('a traversal path is refused before touching the filesystem', async () => {
+test('UT-10 a traversal path is refused before touching the filesystem', async () => {
   await assert.rejects(
     () => target.readFile('config', '../../etc/passwd', new AbortController().signal),
     /\.\./,

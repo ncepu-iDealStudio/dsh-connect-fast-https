@@ -117,7 +117,7 @@ fast-https 是自研产品。本插件让管理员用自然语言查询状态、
 ```bash
 pnpm install        # 仅装 peer/dev 依赖，用于本地测试
 pnpm run check      # 离线清单校验：exports 路径、patch、locale、语法
-pnpm test           # 25 项单元 + 集成测试
+pnpm test           # 46 项（42 通过、4 跳过等待服务端契约）
 ```
 
 目录结构：
@@ -127,13 +127,16 @@ index.js              Host 入口：apply / inject / Config
 client.js             Client 入口（当前无 slot 贡献）
 cordis.patch.yml      bundle patch：插入插件行
 lib/config.js         schemastery 配置 schema
-lib/transport.js      Target 契约、路径约束、生命周期命令合成
-lib/local-target.js   local 模式实现（ctx.fs）
-lib/ssh-target.js     ssh 模式实现（ctx.subprocess + ssh）
-lib/service.js        服务器注册表与能力门禁
-lib/tools.js          Agent 工具注册
-test/                 单元 + 集成 + 挂载冒烟测试
-docs/                 设计、落地计划与仍有效的参考（见下表）
+lib/cli/              CLI 调用内核（argv 白名单、JSON 信封、错误码、脱敏）
+lib/transport.js      Target 契约、路径约束
+lib/local-target.js   local 模式实现（ctx.subprocess 执行 CLI）
+lib/ssh-target.js     ssh 模式实现（严格 Host Key 校验）
+lib/service.js        服务器注册表、路径发现、只读服务
+lib/tools.js          Agent 工具注册（阶段一只读）
+lib/logs.js           日志过滤（日志内容一律视为数据）
+skills/               6 个随插件发布的 Skill
+test/                 单测 + 契约 + 安全 + 工作流 + 挂载冒烟测试
+docs/                 设计、落地计划与调试指南（见下表）
 ```
 
 ### 文档索引
@@ -146,6 +149,11 @@ docs/                 设计、落地计划与仍有效的参考（见下表）
 | [方案的固有限制](docs/LIMITATIONS.md) | 哪些局限仍然有效，哪些已随管理接口变化 | ⚠️ L2/L4/L5/L15 已按 2026-11-09 决策修订 |
 | [远程工作区设计要点](docs/REMOTE-WORKSPACE.md) | SSH 通道、Host Key、路径必须在目标机发现 | ⚠️ 通道仍有效；直接改配置已废止 |
 | [配置参考](docs/CONFIGURATION.md) | 当前探针的配置字段 | ⚠️ 描述现有代码，不是目标配置 |
+| [调试与测试指南](docs/DEBUGGING-AND-TESTING.md) | 环境准备、两条核心命令、测试替身、单测/过滤、真实 profile 挂载、真机联调前置、故障排查 | ✅ **开发时参照** |
+| [界面设计初步方案](docs/UI-DESIGN-DRAFT.md) | 界面载体、结果/确认卡片、参数配置表单、视觉约束、待决问题 | 📝 **草案待评审** |
+| [参考项目研读（一）](docs/UI-REFERENCE-STUDY.md) | dsh-ssh-remote v0.13.5 的界面/SSH 配置决策 | ✅ **已并入草案** |
+| [参考项目研读（二）](docs/UI-REFERENCE-STUDY-2.md) | dsh-ssh 的配置表单与鉴权方式；含安全反例 | ✅ **已并入草案** |
+| [决策：密码认证与手工配置](docs/DECISION-PASSWORD-AUTH.md) | 这一版改用手工配置地址/用户名/OS 密码；与既有约束的冲突、技术路径、界面影响 | 🔴 **新决策，待落实** |
 
 ## 已知限制
 

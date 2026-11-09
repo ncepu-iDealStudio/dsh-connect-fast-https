@@ -242,7 +242,7 @@ Host prod-fast-https
 - ❌ 私钥、Token 的明文输入框
 - ❌ **密码明文写进 `cordis.patch.yml` / 日志 / argv / 工具结果 / 审计记录**（密码框本身按决策记录必须有，但用遮罩且值不落配置）
 - ❌ 「跳过主机密钥校验」开关（`dsh-ssh` 默认 `strictHostKeyChecking: false` 是反例；本项目 SEC-05/CT-06 要求严格校验）
-- ❌ 「记住密码」式地把凭据值写进插件自己的明文状态文件（研读二 §4.1 反例；建议存 DSH credential store）
+- ❌ 「记住密码」式地把凭据值写进插件自己的明文状态文件（研读二 §4.1 反例）。**D1 已定：值存 DSH credential store**
 
 ---
 
@@ -320,7 +320,7 @@ Host prod-fast-https
 | U5 | 确认卡片的「摘要哈希」由谁生成？ | 由插件内审批逻辑生成（G2），不交给模型 |
 | U6 | `locale` 词条何时补？ | 界面实现时补命名空间词条表（zh/en），参考 `installLocale`/`localized`；当前仅 `meta` |
 | U7 | 是否提供「测试连接」按钮？ | 建议要，且**不落盘**、与 `fast_https_server probe` 复用同一实现（借鉴 dsh-ssh 的 test/save 分离） |
-| U8 | 密码存哪、这一版是否确实用 OS 账号密码？ | 见 [DECISION-PASSWORD-AUTH.md](DECISION-PASSWORD-AUTH.md) 的 D1–D5；建议 P1 credential store |
+| U8 | 密码存哪、这一版是否确实用 OS 账号密码？ | ✅ **已定**：OS 账号密码 + **P1 DSH credential store**（配置里只留键名）。见 [DECISION-PASSWORD-AUTH.md](DECISION-PASSWORD-AUTH.md) §4.1 |
 
 ---
 

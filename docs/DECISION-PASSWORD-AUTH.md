@@ -106,19 +106,57 @@ OpenSSH 标准机制（本机 OpenSSH_10.2p1 已确认支持 `SSH_ASKPASS_REQUIR
 
 ---
 
-## 4. 密码存哪里：三个方案（需你定）
+## 4. 密码存哪里：**D1 已定 = P1（DSH credential store）**
 
-C3 要求"手工配置密码"，但没说存哪。这是本决策里**唯一还需要拍板**的点。
+> ✅ **决策（2026-11-09）**：采纳 P1。C3 要求"手工配置密码"，密码值存入 DSH credential store，配置里只保留键名。
 
-| 方案 | 做法 | 优点 | 风险 |
-|---|---|---|---|
-| **P1 DSH credential store（推荐）** | 配置里只写 `passwordEnv` 键名，密码值存 `ctx.credentials`；运行时 `resolve()` 取出喂给 askpass | 密码不进 `cordis.patch.yml`、不进 git、可轮换、已有基础设施 | 需要界面提供「写入凭据」的入口，比直接存配置多一步 |
-| P2 插件自己的加密状态文件 | 参考 `dsh-ssh` 的 JSON 状态文件，但加密 + `0600` | 表单里直接填、体验最顺 | 要自己实现加密与密钥管理；研读二已指出明文持久化的风险 |
-| P3 直接写 `cordis.patch.yml` | 密码明文进配置文件 | 最简单 | ❌ **不建议**：patch 常被提交到 git、会被 `--dump-config` 打印、违背规范 §7 |
+C3 要求"手工配置密码"，但没说存哪。三个候选与最终取舍：
 
-**建议 P1**：它同时满足「手工配置密码」（用户在界面填一次，插件写入凭据存储）和「密码不落配置文件/日志/审计」。配置里只保留键名，与现有 `lib/config.js` 的 `passwordEnv` 字段天然兼容。
+| 方案 | 做法 | 优点 | 风险 | 结论 |
+|---|---|---|---|---|
+| **P1 DSH credential store** | 配置里只写 `passwordEnv` 键名，密码值存 `ctx.credentials`；运行时 `resolve()` 取出喂给 askpass | 密码不进 `cordis.patch.yml`、不进 git、可轮换、已有基础设施 | 需要界面提供「写入凭据」的入口，比直接存配置多一步 | ✅ **采纳** |
+| P2 插件自己的加密状态文件 | 参考 `dsh-ssh` 的 JSON 状态文件，但加密 + `0600` | 表单里直接填、体验最顺 | 要自己实现加密与密钥管理；研读二已指出明文持久化的风险 | ❌ 不采纳 |
+| P3 直接写 `cordis.patch.yml` | 密码明文进配置文件 | 最简单 | patch 常被提交到 git、会被 `--dump-config` 打印、违背规范 §7 | ❌ 不采纳 |
 
-> 这一版可以先做 P1 的最小形态：界面填密码 → 插件调用 `ctx.credentials.set(key, value)` → 配置里写键名。
+### 4.1 P1 的完整数据流（已核实 API）
+
+核实来源：`@deepseek-ai/dsh-credentials` 的 README 与 `lib/types/index.d.ts`（DSH 0.2.2-rc.1）。
+
+```
+阶段 A · 保存（人工，一次性）
+  界面填 password 明文
+      │
+      ▼
+  ctx.credentials.set(credentialRef(key), value)
+      │  key 是 POSIX shell 标识符，建议由 server.id 派生，例如：
+      │  FAST_HTTPS_PROD_PASSWORD
+      ▼
+  config.servers[].ssh.passwordEnv = "FAST_HTTPS_PROD_PASSWORD"
+      （配置里只有键名，没有值；不进 git、不会被 --dump-config 打印）
+
+阶段 B · 每次连接（日常，AI 对话驱动）
+  const hit = await ctx.credentials.resolve(credentialRef(key))
+      │  → { value, source } | undefined
+      ▼
+  把 value 写进 0700 的临时 askpass 脚本
+      ▼
+  spawnCollected({ env: { SSH_ASKPASS, SSH_ASKPASS_REQUIRE, DISPLAY }, argv })
+      ▼
+  命令结束 → 删除临时脚本
+```
+
+**四条必须遵守的实现约束**（来自已核实的类型契约）：
+
+| # | 约束 | 依据 |
+|---|---|---|
+| P1-1 | **每次操作重新 `resolve()`，绝不缓存密码值** | `CredentialProvider.resolve()` 文档原文：*"consumers re-resolve at each operation and must not cache across operations — that per-operation read is what makes a changed credential reach the next operation without a restart"*。这样轮换密码后下一次操作立即生效 |
+| P1-2 | 键名必须能被 `credentialRef()` 接受（POSIX shell 标识符） | 类型签名 `credentialRef(value: string): CredentialRef`；建议 `FAST_HTTPS_<ID>_PASSWORD` |
+| P1-3 | `set()` 拒绝空值；删除用 `unset()`（对不存在的键是 no-op） | 类型契约；界面「清除密码」用 `unset` 而不是写空串 |
+| P1-4 | 界面用 `describe()` 判断「是否已配置」，**它不返回值** | `describe()` → `{ configured, source?, writable }`；所以密码框不回显已存值，只显示「已配置 / 未配置」 |
+
+**额外核实**：`ctx.subprocess.spawn()` 的 spec 支持 `env`（`SubprocessSpawnSpec.env?: NodeJS.ProcessEnv`），而当前 `lib/cli/spawn.js` **尚未传 `env`** —— 这是 P1 + askpass 落地时必须补的一处。
+
+> 这一版 P1 的最小形态：界面填密码 → `ctx.credentials.set()` → 配置写键名 → 连接时 `resolve()` → askpass → 用完即删。
 
 ---
 
@@ -132,7 +170,9 @@ C3 要求"手工配置密码"，但没说存哪。这是本决策里**唯一还�
 | §3.3 SSH 子表单 | 「复用 `~/.ssh/config` alias」降级为**可选加速**（填别名自动补全 host/user/port），不再是默认路径 |
 | 新增 | **密码输入框**：`type="password"`、遮罩、可切换显示、不回显已存值 |
 | 新增 | **「测试连接」按钮**（U7）：用当前值试连、不落盘、反馈 info/success/error |
-| 新增 | **「保存」按钮**：校验四项必填 → 写入凭据存储 → 配置里留键名 |
+| 新增 | **「保存」按钮**：校验四项必填 → `ctx.credentials.set(credentialRef(key), password)` → 配置里只留 `passwordEnv` 键名（D1/P1） |
+| 新增 | **凭据状态提示**：用 `describe()` 显示「已配置 / 未配置」，**不回显已存值**（P1-4） |
+| 新增 | **「清除密码」**：调 `ctx.credentials.unset(ref)`，不写空串（P1-3） |
 | §3.5 禁止项 | 删除「密码明文输入框」一条；保留「密码不进 argv / 不进日志 / 不进审计 / 不记明文到配置」 |
 | 状态条 | 四态圆点沿用；新增「凭据未配置」作为独立提示态 |
 
@@ -171,8 +211,10 @@ C3 要求"手工配置密码"，但没说存哪。这是本决策里**唯一还�
 |---|---|---|
 | `lib/ssh-target.js` | 移除 `passwordAuthError()` 的拒绝分支；`sshArgv` 增加 `BatchMode=no` + `PreferredAuthentications=password` + `NumberOfPasswordPrompts=1`；新增 askpass 临时文件的创建/清理 | C3 |
 | `lib/cli/spawn.js` | `spawn()` 的 `env` 传入 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE` / `DISPLAY` | 3.2 |
-| `lib/config.js` | `ssh.user` 不再是「空且必须显式填」的语义；`passwordEnv` 从「引用」变为「这一版的必需项」；补 `storePassword` 之类开关（若采用 P1） | C2/C3 |
-| `lib/service.js` | `ServerRegistry` 构造时从 `ctx.credentials` 解析密码，注入 target | 4 |
+| `lib/config.js` | `ssh.user` 不再是「空且必须显式填」的语义；`passwordEnv` 从「引用」变为「这一版的必需项」（存 credential store 的键名） | C2/C3、D1 |
+| `lib/service.js` | 每次连接前从 `ctx.credentials.resolve(credentialRef(key))` 取值（**不缓存**），注入 target；`describe()` 供界面判断配置状态 | D1、P1-1/P1-4 |
+| `lib/cli/spawn.js` | ① `spawn()` 的 `env` 传入 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE` / `DISPLAY`；② 支持传入一个「临时 askpass 文件」的创建/清理钩子 | 3.2、4.1 |
+| 新增 `lib/cli/askpass.js`（建议） | 创建 `0700` 临时脚本（内容只输出密码）、返回路径、提供 `cleanup()`；保证命令结束/异常都删除 | T2 |
 | `test/plugin.test.js` | 删除「密码被拒绝」断言，改为「密码走 askpass、不进 argv」 | 冲突表 |
 | `test/security.test.js` | 新增 SEC-08：密码不出现在 argv / 日志 / 工具结果 / 审计 | T1/T2 |
 | `test/contract.test.js` | 新增：密码错时 `NumberOfPasswordPrompts=1`，不反复重试 | 3.2 |
@@ -182,15 +224,19 @@ C3 要求"手工配置密码"，但没说存哪。这是本决策里**唯一还�
 
 ---
 
-## 7. 待你确认
+## 7. 决策状态
 
-| # | 问题 | 建议 |
+| # | 问题 | 结论 |
 |---|---|---|
-| D1 | 密码存哪（P1/P2/P3）？ | **P1 DSH credential store** |
-| D2 | 是否接受「复用 OpenSSH alias 降级为可选加速」？ | 接受：alias 只用来自动补全，四项必填仍要可见 |
-| D3 | 密码错误时是否允许重试？ | 不允许自动重试；提示用户回去改密码（避免锁定账号） |
-| D4 | 严格 Host Key 校验在这版是否保持？ | **保持**，界面不给关闭选项 |
-| D5 | 是否现在就修订既有文档里的「禁止密码」条款？ | 建议：先出本决策记录，等实现时统一修订，避免文档来回改 |
+| **D1** | 密码存哪（P1/P2/P3）？ | ✅ **已定：P1 DSH credential store**（2026-11-09 用户确认）。完整数据流与四条实现约束见 §4.1 |
+| D2 | 是否接受「复用 OpenSSH alias 降级为可选加速」？ | 待确认。建议接受：alias 只用来自动补全，四项必填仍要可见 |
+| D3 | 密码错误时是否允许重试？ | 待确认。建议不允许自动重试；提示用户回去改密码（避免锁定账号） |
+| D4 | 严格 Host Key 校验在这版是否保持？ | 待确认。建议**保持**，界面不给关闭选项 |
+| D5 | 是否现在就修订既有文档里的「禁止密码」条款？ | 待确认。建议先出本决策记录，等实现时统一修订，避免文档来回改 |
+| D6 | 凭据键名由谁生成？ | 待确认。建议由 `server.id` 派生为 `FAST_HTTPS_<ID>_PASSWORD`，界面自动生成、可覆盖 |
+| D7 | 「测试连接」时密码是否已写入 store？ | 待确认。建议**测试不写 store**（沿用 U7「不落盘」），只有「保存」才 `set()` |
+
+> D1 已闭环。剩下 D2–D7 不阻塞设计方向，可在实现前一次性确认。
 
 ---
 
@@ -199,4 +245,5 @@ C3 要求"手工配置密码"，但没说存哪。这是本决策里**唯一还�
 > **这一版的产品流程定为：先人工在界面配好「地址 / 用户名 / 密码」并测试连通 → 之后才由 AI 对话结合 Skill 驱动运维。**
 >
 > 技术上用 OpenSSH 的 `SSH_ASKPASS` 传密码（不进 argv、临时文件用完即删、严格 Host Key 不关）。
+> 密码值存 **DSH credential store**，配置里只留 `passwordEnv` 键名，每次连接重新 `resolve()` 以便轮换即时生效（D1 = P1）。
 > 这会推翻当前「密码认证不支持」的代码与文档条款，属于**有意的产品决策变更**，需在设计定稿后统一修订。

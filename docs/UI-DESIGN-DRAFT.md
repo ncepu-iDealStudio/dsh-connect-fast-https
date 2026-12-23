@@ -1,5 +1,7 @@
 # 界面设计初步方案（草案 v0.1）
 
+> **2026-12-24 评审补充**　[离线原型](review/demo.html) 可演示连接、只读诊断与拒绝变更。设置与证据展示仍待实现。 SSH 手工配置及 D1 以[密码决策](DECISION-PASSWORD-AUTH.md)为准。[首版范围](review/00-评审摘要.md)仍待评审，不覆盖既有决策。
+
 > **状态：初步设计，待评审。** 本阶段不做实现。
 > 依据：[技术设计与开发规范](fast-https-DSH-Plugin技术设计与开发规范.md)（下称「规范」）、
 > [开发落地计划](fast-https-DSH-Plugin开发落地计划.md)（下称「计划」）、当前 `lib/config.js` 与 `lib/tools.js`。

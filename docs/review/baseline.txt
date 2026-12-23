@@ -1,0 +1,9 @@
+GAP version {"actual":["fast-https","version","--json"],"expected":["fast-https","service","version","--json"]}
+GAP config test {"actual":["fast-https","config","test","--json"],"expected":["fast-https","config","validate","--json"]}
+GAP cert check {"actual":["fast-https","cert","check","demo.example","--json"],"expected":["fast-https","cert","check","--domain","demo.example","--json"]}
+PASS service status {"actual":["fast-https","service","status","--json"],"expected":["fast-https","service","status","--json"]}
+GAP path {"actual":null,"expected":"/lab/config.json"}
+GAP cli version {"actual":null,"expected":"1.2.3"}
+PASS server unknown {"actual":null,"expected":null}
+PASS validation error {"actual":"CONFIG_INVALID","expected":"CONFIG_INVALID"}
+gaps: 5 / 8

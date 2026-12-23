@@ -1,139 +1,35 @@
-# 配置参考
+# 探针配置参考
 
-> **状态（2026-11-09）**：下文描述的是当前探针代码 `lib/config.js` 的字段，不是目标配置。目标见 [开发落地计划](./fast-https-DSH-Plugin开发落地计划.md) 步骤 3：路径由 `config path --json` 发现，启停走 CLI，回滚类变更和 CLI 没有的 Runtime 才使用 Management API。`backupBeforeWrite`、手填 `configDir` 和自造 `process.manager` 会在实现该步骤时退出主路径。
+以 [配置定义](../lib/config.js) 为准。[README 示例](../README.md#配置) 展示了 profile 中的插件行。请在独立测试 profile 使用无敏感数据的目录，路径、用户和服务名均需按目标替换。先调用 fast_https_server 的 list，再明确指定服务器进行 probe。探测成功只说明对应检查通过。
 
-配置 schema 在 `lib/config.js`。DSH 会在加载时校验，非法配置会让该行插件启动失败并在日志里给出字段路径。
+## 顶层字段
 
-## 顶层
+| 字段 | 默认值 | 用途 |
+|---|---|---|
+| servers | [] | 服务器列表。每项给出唯一、稳定的 id |
+| defaultServer | 空串 | 默认目标 id，多机联调建议显式选择 |
+| minCliVersion | 空串 | 计划中的最低变更版本，不能代替命令能力检测 |
+| maxReadBytes | 262144 | 单次读取预算，截断结果不可用于统计全量 |
+| defaultTailLines | 200 | 日志默认行数 |
+| commandTimeoutSecs | 30 | 单条远程命令超时秒数 |
+| backupBeforeWrite | true | 保留字段，当前没有配置写入工具 |
 
-| 字段 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `servers` | `ServerTarget[]` | `[]` | 可寻址的服务器列表 |
-| `defaultServer` | `string` | `''` | 工具调用省略 `server` 时使用的 id |
-| `maxReadBytes` | `number` | `262144` | 单次文件读取上限；也是命令输出上限 |
-| `defaultTailLines` | `number` | `200` | 保留字段，日志 tail 的默认行数 |
-| `commandTimeoutSecs` | `number` | `30` | 单条命令超时；超时后终止进程并置 `timedOut` |
-| `backupBeforeWrite` | `boolean` | `true` | 覆盖前保留 `.dsh-backup` |
+## servers 数组项
 
-## ServerTarget
-
-| 字段 | 类型 | 默认 | 说明 |
-|---|---|---|---|
-| `id` | `string` | **必填** | 工具调用里使用的稳定 id |
-| `label` | `string` | `''` | 人类可读名称，缺省时显示 `id` |
-| `mode` | `'local' \| 'ssh'` | `'local'` | 访问方式 |
-| `paths` | `object` | — | 见下 |
-| `ssh` | `object` | — | 仅 `mode: ssh` 时使用 |
-| `process` | `object` | — | 启停方式 |
-| `apiBaseUrl` | `string` | `''` | 预留：产品 HTTP API 地址 |
-| `apiTokenEnv` | `string` | `''` | 预留：API token 的凭据键名 |
-| `allow` | `object` | 见下 | 允许的操作 |
-
-### paths
-
-| 字段 | 说明 |
+| 字段 | 默认值和使用限制 |
 |---|---|
-| `configDir` | 配置目录绝对路径。`read`/`write` 的默认根 |
-| `logDir` | 日志目录绝对路径 |
-| `dataDir` | 数据/运行时目录，可选 |
+| id / label | id 必填，label 默认为空。不要将描述当成目标标识 |
+| mode / cliPath / installDir | local 或 ssh，默认 local。cliPath 默认 fast-https，installDir 为空，仅描述安装位置 |
+| paths.configDir / logDir / dataDir | 默认为空。填目标机的绝对目录。config path 的 config 值为文件，不能直接填入 configDir。实际日志根需核实 log_root |
+| ssh.host / port / user | 地址和用户名默认为空，端口 22。SSH 必须显式填写用户 |
+| ssh.knownHostsFile / privateKeyPath | 默认空。使用预先核验的主机记录及 Host 可访问的密钥或 ssh-agent |
+| ssh.passwordEnv / passphraseEnv | 默认空。当前 SSH 拒绝非空 passwordEnv，未接入口令解析。禁止填写明文 |
+| ssh.extraArgs / connectTimeoutSecs | 默认空数组和 10 秒。建议保持空数组，禁止从模型或不可信输入拼接参数 |
+| process.manager / unit | manager 可选 unknown（默认）、systemd、docker、direct。unit 默认空 |
+| process.startCommand / stopCommand / restartCommand / statusCommand | 默认空。阶段一无需配置，不提供任意命令执行入口 |
+| apiBaseUrl / apiTokenEnv | 默认空。runtime 查询存在 HTTP 回退路径，鉴权和目标边界验收前建议留空 |
+| allow.read / writeConfig / lifecycle | 默认 true / false / false。后两项不能开启尚未注册的操作。读取拒绝对 info 和发现路径的覆盖待验收，测试账号本身应限制权限 |
 
-三个目录都必须写绝对路径。工具里的 `path` 参数永远相对这三个根之一解析。
+## 后续设计
 
-### ssh
-
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `host` | `''` | 主机名或 IP，**必填** |
-| `port` | `22` | SSH 端口，为 22 时不出现在命令行 |
-| `user` | `'root'` | 登录用户 |
-| `privateKeyPath` | `''` | 私钥路径；由 Host 进程读取，所以必须是 Host 可达的路径 |
-| `passwordEnv` | `''` | 凭据键名。当前版本声明此项会直接报错，见「密码认证」 |
-| `passphraseEnv` | `''` | 私钥口令的凭据键名 |
-| `extraArgs` | `[]` | 追加给 `ssh` 的参数，例如 `['-J', 'jump.example.com']` |
-| `connectTimeoutSecs` | `10` | 连接超时，映射为 `ConnectTimeout=` |
-
-### process
-
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `manager` | `'unknown'` | `systemd` / `docker` / `direct` / `unknown` |
-| `unit` | `''` | systemd unit 名或 docker 容器名 |
-| `startCommand` | `''` | 仅 `direct` 使用 |
-| `stopCommand` | `''` | 仅 `direct` 使用 |
-| `restartCommand` | `''` | 仅 `direct` 使用 |
-| `statusCommand` | `''` | 仅 `direct` 使用 |
-
-`manager` 为 `unknown`，或 `systemd`/`docker` 下 `unit` 为空时，生命周期工具会明确报「没有配置该项」，而不是猜一条命令。
-
-### allow
-
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `read` | `true` | 允许列目录与读文件 |
-| `writeConfig` | `false` | 允许替换配置文件 |
-| `lifecycle` | `false` | 允许启停与查询状态 |
-
-关闭的项会在任何 IO 之前被拒绝，错误信息会指出该开哪个开关。
-
-## 凭据
-
-密码和口令不写进配置，只写键名：
-
-```yaml
-ssh:
-  host: 203.0.113.10
-  user: deploy
-  privateKeyPath: /home/ubuntu/.ssh/id_ed25519
-  passphraseEnv: FAST_HTTPS_KEY_PASSPHRASE
-```
-
-`FAST_HTTPS_KEY_PASSPHRASE` 的值存在 DSH credential store，不随配置文件同步或展示。
-
-### 密码认证
-
-当前版本**不支持** SSH 密码。声明 `passwordEnv` 会在第一次连接时报错并说明原因。这不是未完成的占位，而是有意的拒绝：
-
-- 密码写进 `ssh` 的 argv 会出现在 `ps` 里，对同机其他用户可见
-- `sshpass` 需要额外安装，且同样把密码交给子进程
-
-建议改用私钥，或在服务器侧运行 ssh-agent 后转发。
-
-## 示例：一台本机 + 一台云机
-
-```yaml
-- id: connect-fast-https
-  name: dsh-connect-fast-https
-  config:
-    defaultServer: local
-    servers:
-      - id: local
-        label: 开发机
-        mode: local
-        paths:
-          configDir: /home/ubuntu/fast-https/conf
-          logDir: /home/ubuntu/fast-https/logs
-        process:
-          manager: systemd
-          unit: fast-https.service
-        allow:
-          read: true
-          writeConfig: true
-          lifecycle: true
-      - id: cloud
-        label: 生产（云）
-        mode: ssh
-        paths:
-          configDir: /opt/fast-https/conf
-          logDir: /opt/fast-https/logs
-        ssh:
-          host: 203.0.113.10
-          user: deploy
-          privateKeyPath: /home/ubuntu/.ssh/id_ed25519
-        process:
-          manager: docker
-          unit: fast-https
-        allow:
-          read: true
-          writeConfig: false
-          lifecycle: true
-```
+[密码决策](DECISION-PASSWORD-AUTH.md) 已确定 D1 采用 P1。未来由受信任的设置入口收集口令，模型只拿到凭据状态。当前无此入口。参见[需求与验收](review/01-需求与交互.md)。

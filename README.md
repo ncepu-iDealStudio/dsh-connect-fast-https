@@ -10,6 +10,12 @@ DeepSeek Harness 插件（bundle），让 Agent 通过对话管理自研的 **fa
 >
 > 下面安装、配置和工具表描述的是**仓库里现有的探针**，不是目标行为。
 
+## 首版评审与开工
+
+[产品摘要及验收路线](docs/review/00-评审摘要.md) · [交互原型](docs/review/demo.html)（下载后离线打开） · [双仓契约](docs/review/02-技术设计与双仓契约.md) · [FH-01 任务单](docs/review/03-首轮任务与学习路线.md)
+
+首个样机建议先查版本、服务状态和配置有效性。完整阶段一以只读故障诊断为目标。原型使用模拟数据，未接入 Host。当前工具已注册，但与服务端开发版对照的 8 项离线检查仍有 5 项差异，真机支持范围待核实。
+
 ## 它解决什么问题
 
 fast-https 是自研产品。本插件让管理员用自然语言查询状态、阅读日志、生成变更方案，并在插件内预先写好的审批步骤完成之后，调用 fast-https 已有的 CLI 或 Management API。插件不直接改正式配置，也不承担 7×24 监控。
@@ -20,7 +26,7 @@ fast-https 是自研产品。本插件让管理员用自然语言查询状态、
 
 | 模式 | 适用场景 | 访问方式 | 权限边界 |
 |---|---|---|---|
-| `local` | fast-https 跑在本机 | 通过 `ctx.fs` 读写配置/日志目录 | 走 DSH 文件沙箱与审批策略，插件不绕开它们 |
+| `local` | fast-https 跑在本机 | 通过 `ctx.fs` 读取配置/日志目录 | 走 DSH 文件沙箱与审批策略，插件不绕开它们 |
 | `ssh` | fast-https 跑在云服务器 | 通过 `ssh` 执行远端命令 | 由该 SSH 账号自身的文件权限决定 |
 
 两种模式共用同一套工具，Agent 不需要区分。切换模式只改配置，不改调用方式。
@@ -80,8 +86,8 @@ fast-https 是自研产品。本插件让管理员用自然语言查询状态、
           unit: fast-https
         allow:
           read: true
-          writeConfig: true
-          lifecycle: true
+          writeConfig: false
+          lifecycle: false
 ```
 
 完整字段见 [配置参考](docs/CONFIGURATION.md)。
@@ -90,10 +96,10 @@ fast-https 是自研产品。本插件让管理员用自然语言查询状态、
 
 下列约定描述当前代码：正式配置不由插件写入；阶段一没有变更工具。模型自填的 `confirm: true` 不会出现在工具参数里，也不算授权。回滚类变更留到 Management API。
 
-- **凭据不进配置。** SSH 密码/私钥口令用 `passwordEnv` / `passphraseEnv` 写凭据键名，值存 DSH credential store。当前版本不支持密码认证，只支持私钥或 ssh-agent——把密码塞进 argv 会泄漏到进程列表。
+- **凭据不进配置。** D1 已选定 DSH 凭据存储方案，接入尚未完成。请留空 `passwordEnv` 和 `passphraseEnv`。当前版本不支持密码认证，只支持私钥或 ssh-agent——把密码塞进 argv 会泄漏到进程列表。
 - **SSH 用户必须显式填写。** 默认是空字符串。远程模式缺少 `ssh.user` 时直接失败。
 - **路径不出根。** 所有路径相对 `config`/`log`/`data` 三个根解析，绝对路径与 `..` 一律拒绝。
-- **日志、配置和证书字段是不可信数据。** 工具结果会去掉私钥和 Token。
+- **日志、配置和证书字段是不可信数据。** 已有部分脱敏逻辑，联调只使用脱敏数据。
 
 ## Agent 工具
 
@@ -107,7 +113,7 @@ fast-https 是自研产品。本插件让管理员用自然语言查询状态、
 | `fast_https_site` | `list` / `show` 查询站点 |
 | `fast_https_cert` | `list` / `show` / `check` 查询证书，结果会去掉私钥 |
 | `fast_https_logs` | 按条数和条件读取 access / error 日志 |
-| `fast_https_runtime` | CLI 有 runtime 则走 CLI，否则在配置了 Management API 时走只读接口 |
+| `fast_https_runtime` | 尝试 CLI，部分失败可进入 API 回退。需检查 available 字段 |
 | `fast_https_files` | 相对配置根或日志根列出、读取文件 |
 
 设计原则：**业务逻辑写在 `lib/service.js` 与 transport 里，工具只做参数校验和渲染**。这样将来 Web UI 的操作按钮和 Agent 工具调用的是同一份实现。
@@ -145,7 +151,7 @@ docs/                 设计、落地计划与调试指南（见下表）
 |---|---|---|
 | [开发落地计划](docs/fast-https-DSH-Plugin开发落地计划.md) | 分阶段实现步骤、服务端契约、测试检查规范 | ✅ **编码时参照** |
 | [技术设计与开发规范](docs/fast-https-DSH-Plugin技术设计与开发规范.md) | 产品定位、架构边界、安全与验收 | ✅ **设计基线** |
-| [需求清单与待决问题](docs/REQUIREMENTS.md) | 7 组需求 + 待决问题，含源码依据 | ⚠️ 源码事实仍有效；D4/D5 已被规范取代 |
+| [需求清单与待决问题](docs/REQUIREMENTS.md) | 7 组需求 + 待决问题，含源码依据 | ⚠️ 源码事实需按版本复核；D4/D5 已被规范取代 |
 | [方案的固有限制](docs/LIMITATIONS.md) | 哪些局限仍然有效，哪些已随管理接口变化 | ⚠️ L2/L4/L5/L15 已按 2026-11-09 决策修订 |
 | [远程工作区设计要点](docs/REMOTE-WORKSPACE.md) | SSH 通道、Host Key、路径必须在目标机发现 | ⚠️ 通道仍有效；直接改配置已废止 |
 | [配置参考](docs/CONFIGURATION.md) | 当前探针的配置字段 | ⚠️ 描述现有代码，不是目标配置 |
@@ -157,7 +163,7 @@ docs/                 设计、落地计划与调试指南（见下表）
 
 ## 已知限制
 
-这些是**当前代码**仍未完成的部分。阶段一的只读 CLI 路径已经接上。
+这些是**当前代码**仍未完成的部分。阶段一的只读 CLI 适配仍在验证。
 
 - **密码认证未实现。** SSH 只能走私钥或 ssh-agent。账号需要显式填写，默认不再是 root。
 - **还没有 apply、回滚和启停工具。** 正式配置不由插件写入。这些要等 Management API 契约通过后才注册。
@@ -168,10 +174,12 @@ docs/                 设计、落地计划与调试指南（见下表）
 
 ## 参与贡献
 
+以下为成员流程，目标分支为 `develop`。获维护者授权的负责人按团队约定完成独立验收后可直接交付到 `develop`，遵守分支保护。
+
 1. Fork 本仓库
 2. 新建 `Feat_xxx` 分支
 3. 提交代码（提交前跑 `pnpm run check && pnpm test`）
-4. 新建 Pull Request
+4. 新建指向 `develop` 的 Pull Request
 
 ## 许可证
 

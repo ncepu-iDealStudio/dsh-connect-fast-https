@@ -1,0 +1,47 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'"><title>Fast-Https · 运维助手演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#1b293c;font:15px/1.65 system-ui,sans-serif}button,input,select{font:inherit;color:inherit;border:1px solid #dce2ea;background:white;border-radius:10px;padding:8px 13px;min-width:0}button,summary,select{cursor:pointer}button:hover{border-color:#6286ef;background:#eef3ff}button:disabled{opacity:.5;cursor:default}.primary{background:#2758cd;color:white;border:none}.primary:hover{background:#1747ab}header,.row,form{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{padding:16px 4vw;background:white;border-bottom:1px solid #e3e8ee}header b{font-size:19px;letter-spacing:-.6px}.logo{font:bold italic 23px system-ui;background:#2457c9;color:white;padding:4px 11px;border-radius:12px}.push{margin-left:auto}small,.muted{color:#637389;font-size:13px}.layout{display:grid;grid-template-columns:248px minmax(0,1fr);max-width:1250px;margin:28px auto;padding:0 24px;gap:30px}aside{padding-top:8px}aside button{width:100%;text-align:left;margin:5px 0;background:transparent;border-color:transparent;overflow-wrap:anywhere}aside button.active,.bubble{background:#e5edff;color:#204899}aside button.add{text-align:center;border:1px dashed #becadc}hr{border:none;border-top:1px solid #dde3eb;margin:22px 0}main{min-width:0}h1,h2,p{margin:0 0 12px}h1{font-size:23px}h2{font-size:18px}.bubble{width:fit-content;max-width:95%;padding:13px 18px;border-radius:18px 18px 4px 18px;margin:20px 0 18px auto;overflow-wrap:anywhere}.card,dialog,footer{background:white;border:1px solid #e1e6ed;box-shadow:0 4px 16px #152b5606;border-radius:18px;padding:22px}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}.stats div{padding:13px;background:#f5f7fa;border-radius:12px}.stats b{font-size:20px;display:block}.ok{color:#087957}.warn{color:#ae5208}details{padding:12px 0;border-top:1px solid #e5e9ee}summary{color:#254c9c}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f7fa;padding:12px;border-radius:10px;font-size:13px}footer{padding:13px;margin:18px 0}form input{flex:1;border:0;min-width:120px}footer button{font-size:13px}footer form{margin-top:12px}dialog{width:min(460px,94vw);color:inherit}dialog::backdrop{background:#10203b55}label{display:block;margin:9px 0;font-size:14px}label input,label select{width:100%;margin-top:4px}#note{margin:12px 0;font-weight:600}#answer{overflow-wrap:anywhere}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #91afff} @media(max-width:760px){.layout{display:block;margin:10px auto;padding:0 12px}aside button{width:auto}aside hr,aside p{display:none}aside{margin-bottom:16px}.card{padding:15px}.stats div{padding:8px}.stats b{font-size:16px}header{padding:10px}header b{font-size:16px}.row{gap:6px}}
+</style>
+<header><span class="logo">F</span><b>Fast-Https</b><span class="muted">DSH 运维助手</span><small class="push">离线原型 · 全部数据为模拟</small><button onclick="location.reload()">重置演示</button></header>
+<div class="layout"><aside><small>管理目标</small><div id="servers"></div><button class="add" onclick="edit(-1)">＋ 新增服务器</button><hr><p class="muted">演示场景</p><select id="scene" aria-label="诊断场景" onchange="show('诊断 502')"><option>上游连接异常</option><option>日志无权限</option><option>配置校验失败</option><option>服务已停止</option></select><hr><button onclick="approval()">变更审批预览 ↗</button><small>阶段二 · 仅展示交互</small></aside>
+<main><div class="row"><h1 id="target"></h1><button class="push" onclick="edit(current)">连接设置</button></div><small id="context"></small>
+<div id="question" class="bubble"></div><section class="card" id="answer" aria-live="polite"></section>
+<footer><div class="row" id="actions"></div><form id="ask"><input id="promptBox" aria-label="模拟提问" maxlength="160" placeholder="试试「检查配置」或「重启服务」"><button class="primary">发送 ↑</button></form></footer>
+<small>仅按关键词展示样例，不调用模型、SSH 或真实服务。刷新后恢复初始数据。</small></main></div>
+<dialog id="settings"><h2 id="title"></h2><small>所有字段仅供演示，请勿填写真实凭据。</small>
+<form id="entry" style="display:block"><label>显示名称<input id="alias" required maxlength="32"></label><label>SSH 地址<input id="host" required pattern="[A-Za-z0-9][A-Za-z0-9.\-]*" maxlength="128"></label><label>端口<input type="number" id="port" min="1" max="65535" required></label><label>操作系统用户<input id="user" required maxlength="32"></label><label>模拟密码（不可输入真实密码）<select id="secret"><option>使用示例口令 ••••••••</option><option>口令错误</option><option>主机指纹变更</option><option>找不到 CLI</option></select></label><div id="note" role="status"></div>
+<div class="row"><button type="button" onclick="settings.close()">取消</button><button id="test" type="button" onclick="probe()">测试连接</button><button id="save" class="primary push" disabled>保存</button></div></form></dialog>
+<dialog id="change"><h2>变更审批 · 阶段二预览</h2><p id="changeTarget"></p><pre>站点 demo.example · 基线 v13
+− proxy_port  8080
++ proxy_port  9000</pre><p>即使配置校验通过，上游端口仍需核实。变更可能中断请求。回滚目标为 v13。</p><p id="result" role="status"></p><div class="row"><button onclick="change.close()">关闭</button><button onclick="finish(false)">拒绝</button><button class="primary" onclick="finish(true)">模拟批准</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id)
+let items=[['实验站','lab.example',22222,'ops'],['预发布站','stage.example',22,'service']],current=0,index=-1
+function render(){ $('servers').replaceChildren();items.forEach((x,i)=>{let b=document.createElement('button');b.textContent=(i===current?'●  ':'○  ')+x[0];b.className=i===current?'active':'';b.onclick=()=>{current=i;render()};$('servers').append(b)});let [n,h,p,u]=items[current];$('target').textContent=n;$('context').textContent='SSH · '+u+'@'+h+':'+p+'  /  只读模式';show('最近 15 分钟为什么出现 502？')}
+function edit(i){index=i;let x=items[i]||['测试站','test.example',22222,'ops'];['alias','host','port','user'].forEach((k,j)=>$(k).value=String(x[j]));$('title').textContent=i<0?'添加服务器':'编辑服务器';$('secret').selectedIndex=0;invalidate();$('settings').showModal()}
+function invalidate(){$('save').disabled=true;$('note').textContent='编辑后请重新测试';$('note').className='muted'}
+$('entry').oninput=invalidate
+function probe(){if(!$('entry').reportValidity())return;let s=$('secret').selectedIndex;if(!['alias','user'].every(k=>$(k).value.trim())||items.some((x,i)=>i!==index&&x[0]===$('alias').value.trim())){$('note').textContent='请填写用户名和不重复的名称';$('save').disabled=true;return}
+$('note').className=s?'warn':'ok';$('note').textContent=['主机身份 ✓　SSH ✓　CLI ✓　可以保存','身份已核验，认证失败。请修改口令后手动重试。','主机指纹已变化，已阻止认证。请联系管理员核验。','SSH 已连接，未找到 Fast-Https。请核对安装路径。'][s];$('save').disabled=!!s}
+$('entry').onsubmit=e=>{e.preventDefault();if($('save').disabled)return;current=index<0?items.length:index;items[current]=['alias','host','port','user'].map(k=>$(k).value.trim());$('settings').close();render();show('查询服务状态')}
+function approval(){$('changeTarget').textContent=items[current][0]+' · 仅模拟，未连接服务器';$('result').textContent='等待人工决定';$('change').showModal()}
+function finish(ok){$('result').textContent=(ok?'已模拟批准，后续需提交、查询操作状态并回读。':'已拒绝。')+' 未执行任何变更。';$('change').querySelectorAll('button').forEach((b,i)=>{if(i)b.disabled=true})}
+$('change').onclose=()=>$('change').querySelectorAll('button').forEach(b=>b.disabled=false)
+function show(q){$('question').textContent=q;let s=$('scene').selectedIndex,stop=s===3,bad=s===2,no=s===1;let status=stop?'已停止':'运行中',valid=bad?'未通过':'通过'
+let head='<h2>服务状态</h2><p>'+status+' · 14:15 UTC+8 · CLI 版本 1.2.3（示例）</p>'
+let evidence=(label,data)=>'<details><summary>'+label+'</summary><pre>'+data+'</pre></details>'
+let state=evidence('服务状态 · 14:15','service.status → '+(stop?'stopped':'running')+' · source: pid_file')
+let config=evidence('配置校验 · 14:15',bad?'CONFIG_INVALID · 站点配置字段无效 · exit 5':'config.validate → valid: true · candidate: false')
+let logs=evidence('访问日志 · 14:00–14:15',no?'PERMISSION_DENIED · 无权读取':'14:08:02  demo.example  GET /api  502\n返回 100 条，其中 12 条 502，已截断。')+evidence('错误日志 · 14:08',no?'PERMISSION_DENIED · 无权读取':'14:08:02  demo.example  upstream connection refused')
+let answer='<h2>502 诊断 · 14:00–14:15 UTC+8</h2><div class="stats"><div><small>服务状态</small><b class="'+(stop?'warn':'ok')+'">'+status+'</b></div><div><small>配置校验</small><b class="'+(bad?'warn':'ok')+'">'+valid+'</b></div><div><small>502 样本</small><b class="warn">'+(no?'不可读':'12 / 100')+'</b></div></div><p>'+(no?'缺少日志读取权限，无法确认错误数量和原因。请让管理员检查日志读取授权。':'14:08 的错误日志显示上游连接被拒绝。可能是应用未启动或端口不匹配，请先核对两者。样本已截断，无法推算整体错误率。')+'</p>'+(bad?'<p>当前配置无效。无法确定它是否已加载，请先核对生效版本。</p>':'')+(stop?'<p>当前服务已停止。单次状态不能解释此前的 502，请核对停机时间。</p>':'')+'<p class="muted">暂不建议变更。重启可能中断请求，本次未修改服务器。</p>'+state+config+logs
+if(/重启|修改|应用|删除|回滚|执行|停止|reload|restart/i.test(q))answer='<h2>当前仅支持只读操作</h2>未执行变更。可先检查配置与服务状态。'
+else if(/502|诊断/.test(q)){}
+else if(/配置|校验/.test(q))answer='<h2>配置校验'+valid+'</h2><p>未写入、未重载。</p>'+config
+else if(/状态|版本/.test(q))answer=head+state
+else if(/日志/.test(q))answer='<h2>日志证据</h2>'+logs
+else answer='演示仅支持下方快捷问题。未执行其他操作。'
+$('answer').innerHTML=answer}
+for(let q of ['诊断 502','查询状态','检查配置','查看日志','重启服务']){let b=document.createElement('button');b.textContent=q;b.onclick=()=>show(q);$('actions').append(b)}
+$('ask').onsubmit=e=>{e.preventDefault();if($('promptBox').value.trim())show($('promptBox').value);$('promptBox').value=''}
+render()
+</script></html>

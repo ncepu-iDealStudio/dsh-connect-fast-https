@@ -280,45 +280,30 @@ diff /tmp/web-package.json.bak package.json && echo "已还原"
 
 ---
 
-## 7. 真实服务器联调（最后一步，当前阶段有前置阻塞）
+## 7. 真实服务器联调
 
-### 7.1 阶段一硬依赖：服务端只读 JSON 命令
+第 3、4 节里的 fake CLI 是插件原有测试替身，不能作为真实命令参考。先从插件根目录运行 `node docs/review/contract-check.mjs`，预期 af0f350 有 5 项差异，详见[对照表](review/02-技术设计与双仓契约.md)。
 
-落地计划 §6.1 明确：**这些命令未稳定之前，插件用假 CLI 开发，不用真实写操作顶上。**
+### 7.1 先确认目标构建
 
-| 命令 | 服务端必须保证 |
-|---|---|
-| `config test --json` | 只校验；不 reload、不改文件、不发信号、不替换 pid |
-| `config path --json` | 返回 config/cert/log/pid 绝对路径，并写明 log 是否已计入 `log_root` |
-| `config show --json` | 当前生效配置的结构化内容 |
-| `version --json` | CLI 版本与 Server 版本 |
-| `service status --json` | 运行/停止、pid、最近启动时间 |
-| `site list --json` / `site show --json` | 站点、域名、启用状态 |
-| `cert list/show/check --json` | 有效期、域名匹配、证书与公钥一致；**响应体不含私钥** |
+在获准的隔离机核对安装路径、版本和帮助。以下对照服务端 develop a0183b9。旧版可能不支持，遇到不支持时记录并停止该项。使用脱敏配置和自有测试域名。
 
-其中 **`config test` 是阶段一硬依赖**——现有 `reload` 会在配置合法时真的重载，不能当「只检查」用。
+```sh
+fast-https service version --json
+fast-https config path --json
+fast-https service status --json
+fast-https config validate --json
+fast-https cert check --domain demo.example --json
+```
 
-### 7.2 联调前的检查清单
+- 版本在 data 里，服务停止时仍需区分 CLI 和服务端版本。
+- config path 是无 ok 的裸对象，config 为文件名。核实日志根覆盖。
+- 工具 action=test 对应 validate。无效配置预期 CONFIG_INVALID 和退出码 5。严禁用 reload 替代校验。
+- 证书检查另看 data.passed。该开发快照没有 cert show。
 
-- [ ] `pnpm run check` 与 `pnpm test` 通过，skip 都有原因
-- [ ] 向服务端拿到 SRV-01 ~ SRV-07 的测试结果（这些用例在 fast-https 仓库，不在本仓库）
-- [ ] 目标机用专用非 root 账号（建议 `fasthttps-ops`），只授予约定 CLI 与读日志权限，不配宽泛 sudo
-- [ ] SSH 用密钥或 ssh-agent，Host Key 已收录（严格校验，不能 `StrictHostKeyChecking=no`）
-- [ ] 确认日志字段、示例行、轮转方式（服务端另交书面约定）
-- [ ] 确认 Management API 尚未开放写操作；阶段二才需要
+### 7.2 如何验收
 
-### 7.3 联调时验证什么
-
-阶段一只做只读，重点验（对应 E2E-01/02/03/09）：
-
-1. 「刚才大量 502」→ 调用顺序只含 status、错误日志、runtime、站点、config show；**没有 apply/restart/写文件**。
-2. 诊断回答分开「现象 / 证据 / 推测 / 建议」，证据能指回工具输出。
-3. `config test` 前后：配置文件校验和不变、服务 pid 不变。
-4. 插件进程退出后，fast-https 保持原运行状态（E2E-09）。
-
-> 落地计划 §8「明确不做」：Monitor（周期采集、规则、告警、无人值守恢复）不在本仓库实现；DSH Schedule 只允许低频辅助任务（每日摘要、证书到期检查）。
-
----
+本机与 SSH 分开记录目标、构建、脱敏输出、退出码和时间。先用合法配置，再用隔离的非法夹具，对比校验前后文件摘要、服务 PID、重载事件与信号记录。发现变更立即停止并保留证据。核实工具轨迹与直接调用的目标一致，权限不足和超时不能报健康。不得上传真实配置、密钥或带令牌的 URL。
 
 ## 8. 常见故障排查
 
@@ -330,7 +315,7 @@ diff /tmp/web-package.json.bak package.json && echo "已还原"
 | `check` 报 `skills/.../SKILL.md is missing` | 新增/改名了 Skill | 同步 `scripts/check.mjs` 里的 `skills` 列表 |
 | 挂载后工具没出现 | `servers` 为空 / Config 没生效 / bundle 没选中 | 看 §6.2 的 `--dump-config`；`--dump-config-schema` 确认 Config 被收集 |
 | `--dump-config` 找不到该行 | `cordis.patch.yml` 没被 profile 组合 | 检查 `dsh.profile.bundles` 是否包含包名 |
-| `config test` 真机触发了 reload | 服务端未实现只读 `config test`（§6.1 阻塞项） | **停止真机联调，继续用 fake CLI**；这是服务端契约问题，不是插件 bug |
+| 真机校验产生副作用 | 操作映射或服务行为异常 | 停止联调，回查第 7 节，保留脱敏证据 |
 | 工具结果里出现私钥/Token | 脱敏漏了 | 查 `lib/cli/redact.js` 的 `redactValue` 是否在工具输出链路上被调用；SEC-04 覆盖 |
 | ssh 连不上却没报 `CONNECTION_FAILED` | Host Key 失败识别漏了 | 查 `lib/cli/run.js` 的 `isHostKeyFailure`；CT-06 / SEC-05 覆盖 |
 | `git status` 一堆文件被改但内容没变 | 文件权限位从 644 变成 770 | 本仓库已设 `core.fileMode false`；必要时 `find . -path ./node_modules -prune -o -type f -exec chmod 644 {} +` |

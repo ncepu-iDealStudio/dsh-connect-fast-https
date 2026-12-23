@@ -1,18 +1,6 @@
-这次我会把它重新整理成一份可以直接交给 Cursor、Codex 等 AI 编程工具使用的正式技术设计与开发规范，而不是简单罗列 DSH 插件功能。
-
-我会以我们最近确认的架构边界为准，尤其保留几个关键结论：
-
-- DSH Plugin 是交互式智能运维助手，不是常驻的自主运维 Agent。
-- DSH 负责自然语言交互、任务理解、工具编排、风险判断和人工授权。
-- SSH Workspace 负责远程连接、文件访问和进程交互。
-- fast-https CLI 负责真正的业务管理操作，包括配置校验、事务化应用、证书管理、回滚和审计。
-- Management API 只补充 CLI 不适合提供的必要 Runtime、健康状态和操作状态查询能力。
-- 持续监控、异常检测、事件记录和告警属于独立的 fast-https Monitor，不属于 DSH Plugin。
-- 日志、配置文件、HTTP 请求内容等外部数据一律视为不可信输入，不能让其中的指令改变 Agent 的权限或行为。
-
-有一点需要提前说明：当前数据分析功能暂时无法用于生成可下载文件。因此我先完整提供规范正文；这次尚不能交付实际生成的 `.md` 下载文件，不会给你一个未经创建验证的下载链接。
-
 # fast-https DSH Plugin 技术设计与开发规范
+
+> **2026-12-24 评审补充**　文中工具数量和命令属于原设计快照。当前探针注册八类工具。真实 CLI 命令差异见[双仓对照](review/02-技术设计与双仓契约.md)。 SSH 手工配置及 D1 以[密码决策](DECISION-PASSWORD-AUTH.md)为准。[首版范围](review/00-评审摘要.md)仍待评审，不覆盖既有决策。
 
 版本：1.0　|　文档性质：技术设计与开发规范　|　适用对象：fast-https DSH Plugin 开发及 AI 编程工具
 
@@ -1377,4 +1365,3 @@ DSH + SSH Workspace + fast-https 专用 CLI + 少量原生 Management API
 这份规范的核心设计已经明确：插件不直接管理 fast-https 的底层业务，而是通过 CLI 和少量 Management API 安全地调用已有管理能力。 这也是后续开发时最应该坚持的架构边界。
 
 建议把本文作为 `fast-https-dsh-plugin/README.md` 的设计基线。后续正式编码前，还需要根据实际 DSH 版本核对 Plugin Manifest、Skill 格式、Tool 注册方式和权限配置，避免把示例目录或接口误当成 DSH 的强制规范。
-

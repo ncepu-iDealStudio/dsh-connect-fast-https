@@ -14,6 +14,10 @@ fast-https DSH Plugin 是交互式运维助手。它理解管理员的问题，�
 - fast-https CLI 版本
 - `config path` 发现到的 config、cert、log、pid
 
+## 执行前检查
+
+先核对授权目标 ID。仅使用已验证为 Fast-Https 官方命令或服务的专用操作。当前探针不得调用文件工具、旧日志读取、通用连接探测或未验证的运行时回退。能力缺失时标明缺口并交由对应接口负责人处理。禁止通过终端、文件读取或自拼请求补查。只展示脱敏字段。
+
 ## 推荐执行步骤
 
 1. 调用 `fast_https_server` 的 `list`，确认目标。
@@ -34,4 +38,4 @@ CLI 已经提供的查询、检查和服务状态走 CLI。可能需要回滚的
 
 ## 失败处理方法
 
-连接失败时报告 `CONNECTION_FAILED` 的原文，不要改用关闭 Host Key 校验的办法重试。
+连接失败时报告 `CONNECTION_FAILED` 及脱敏原因，不要改用关闭 Host Key 校验的办法重试。

@@ -1,4 +1,4 @@
-// 从插件仓库根目录执行 node /绝对路径/contract-check.mjs。仅加载纯函数，不运行外部命令。
+// 从插件仓库根目录执行 node scripts/contract-check.mjs。仅加载纯函数，不运行外部命令。
 import {pathToFileURL} from 'node:url'
 import {resolve} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'

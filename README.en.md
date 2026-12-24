@@ -1,41 +1,13 @@
-# dsh-connect-fast-https
+# Fast-Https for DSH
 
-English | [中文](README.md)
+[中文](README.md) · [Design](docs/00-开发方案.md) · [Setup](docs/05-安装与配置.md) · [Testing](docs/07-开发与测试.md)
 
-A DeepSeek Harness bundle for inspecting Fast-Https servers from a conversation. The first milestone is a read-only check of version, service status and configuration validity. The proposed diagnostic flow connects a 502 report to timestamped evidence, identifies missing data and suggests a next check.
+**Development probe 0.0.1. Use an isolated profile without production access.** The bundle accepts several configured targets and selects one per call. Legacy file and log tools still access files directly. Batch checks, password sign-in and compatibility with Fast-Https V1.7.1 are pending.
 
-## Current scope
+Open a reviewed local checkout in an empty test profile with Node.js ≥ 24.9 and pnpm. In a DSH session that supports bundle installation, paste the following.
 
-The Host registers eight read-only tools. The Client has no live settings UI.
+> Verify the workspace root contains cordis.patch.yml and package.json names dsh-connect-fast-https. Show the absolute path and profile for human approval. Use only plugin_manager with install_bundle and the reviewed path as target. Stop on missing support, existing installation, blocked scripts or additional permissions. Never open a terminal, fetch substitute packages or access credentials. Run only fast_https_server list after activation and report the target count.
 
-| Tool prefix `fast_https_` | Registered purpose |
-|---|---|
-| server | List targets, probe and discover version and paths |
-| service | Inspect status |
-| config | Show or validate configuration |
-| site | List or inspect sites |
-| cert | List, inspect or check certificates |
-| logs | Inspect access and error logs |
-| runtime | Query runtime information. Check availability before reporting health |
-| files | List or read entries under configured roots |
+Expect zero targets. Administrators configure targets outside chat. The planned read-only workflow uses supported Fast-Https commands and services exclusively. Missing capabilities go to the service maintainers.
 
-Registration alone does not establish CLI compatibility. Fast-Https V1.7.1 is the initial local integration target. Direct CLI observations confirm version, path, valid configuration and stopped-service status responses; see the [release verification record](docs/review/05-V1.7.1发行包实测.md). Five of eight historical synthetic checks differ from the server development snapshot, and plugin integration remains pending. In particular, V1.7.1 uses `config validate` and its source does not register `cert show`. See the [contract comparison](docs/review/02-技术设计与双仓契约.md). Do not substitute reload for validation. The plugin exposes no apply, rollback or service control action.
-
-## Try it safely
-
-Use Node.js ≥24.9 and an isolated DSH profile. Install this directory as a bundle using the Host plugin manager. Follow the [configuration examples](README.md#配置) and [debugging guide](docs/DEBUGGING-AND-TESTING.md). Start with a disposable target and synthetic logs.
-
-Local access uses Host services. SSH requires an explicit user, trusted host key and key-based authentication or an agent. The target needs ls and tail for file operations. Leave password and passphrase references empty. Manual password entry and DSH credential storage are planned. Never put secrets in chat, fixtures or configuration.
-
-## Development
-
-```sh
-pnpm install --lockfile=false
-pnpm run check
-pnpm test
-node docs/review/contract-check.mjs
-```
-
-The last command is a separate diagnostic expected to exit 1 on the original baseline. It uses synthetic samples. For contributions, fork the repository and open a pull request against develop. Other delivery methods follow repository maintainer authorization and branch protection. Review staged changes before committing. Keep personal workflows, tool prompts, temporary prototypes, machine-specific settings, and debug artifacts outside the repository. Never commit secrets or sensitive data.
-
-MIT
+[Security](docs/04-安全与凭据.md) · [MIT License](LICENSE)

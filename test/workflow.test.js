@@ -28,7 +28,8 @@ test('E2E-01 a 502 diagnosis only calls read tools', async () => {
   const signal = new AbortController().signal
   await servers.info('prod', signal)
   await servers.serviceStatus('prod', signal)
-  await servers.readLogs('prod', 'error', { status: '502', limit: 20 }, signal)
+  const unavailable = await servers.readLogs('prod', 'error', { status: '502', limit: 20 }, signal)
+  assert.equal(unavailable.error.code, 'CAPABILITY_UNAVAILABLE')
   await servers.runtimeStatus('prod', signal)
   await servers.siteShow('prod', 'www', signal)
   const joined = subprocess.calls.map((argv) => argv.join(' ')).join('\n')
@@ -61,7 +62,7 @@ test('E2E-03 config test is the check, and the fake CLI is not asked to reload',
   assert.equal(result.success, true)
   assert.equal(result.data.valid, true)
   const joined = subprocess.calls.map((argv) => argv.join(' ')).join('\n')
-  assert.match(joined, /config test/)
+  assert.match(joined, /config validate/)
   assert.equal(joined.includes('reload'), false)
 })
 

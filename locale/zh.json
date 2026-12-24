@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "连接 fast-https",
-    "description": "通过对话管理自研 fast-https Web 服务器：连接、配置文件、日志、监控与启停控制。"
+    "description": "通过 Fast-Https 官方 CLI 逐台查询状态、校验配置和检查证书。"
   }
 }

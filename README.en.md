@@ -6,7 +6,7 @@ A DeepSeek Harness bundle for inspecting Fast-Https servers from a conversation.
 
 ## Current scope
 
-The Host registers eight read-only tools. The Client has no live settings UI. Download the [offline prototype](docs/review/demo.html) to explore simulated results. It never contacts a server.
+The Host registers eight read-only tools. The Client has no live settings UI.
 
 | Tool prefix `fast_https_` | Registered purpose |
 |---|---|

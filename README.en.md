@@ -19,7 +19,7 @@ The Host registers eight read-only tools. The Client has no live settings UI.
 | runtime | Query runtime information. Check availability before reporting health |
 | files | List or read entries under configured roots |
 
-Registration alone does not establish CLI compatibility. Five of eight offline checks differ from the server development snapshot. In particular, the server uses `config validate` and lacks `cert show`. See the [contract comparison](docs/review/02-技术设计与双仓契约.md). Do not substitute reload for validation. The plugin exposes no apply, rollback or service control action.
+Registration alone does not establish CLI compatibility. Fast-Https V1.7.1 is the initial local integration target. Direct CLI observations confirm version, path, valid configuration and stopped-service status responses; see the [release verification record](docs/review/05-V1.7.1发行包实测.md). Five of eight historical synthetic checks differ from the server development snapshot, and plugin integration remains pending. In particular, V1.7.1 uses `config validate` and its source does not register `cert show`. See the [contract comparison](docs/review/02-技术设计与双仓契约.md). Do not substitute reload for validation. The plugin exposes no apply, rollback or service control action.
 
 ## Try it safely
 

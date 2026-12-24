@@ -36,6 +36,6 @@ pnpm test
 node docs/review/contract-check.mjs
 ```
 
-The last command is a separate diagnostic expected to exit 1 on the original baseline. It uses synthetic samples. For contributions, fork the repository and open a pull request against develop. Authorized maintainers may deliver reviewed work directly to develop under team rules.
+The last command is a separate diagnostic expected to exit 1 on the original baseline. It uses synthetic samples. For contributions, fork the repository and open a pull request against develop. Other delivery methods follow repository maintainer authorization and branch protection. Review staged changes before committing. Keep personal workflows, tool prompts, temporary prototypes, machine-specific settings, and debug artifacts outside the repository. Never commit secrets or sensitive data.
 
 MIT

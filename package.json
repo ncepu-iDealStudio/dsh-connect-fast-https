@@ -1,14 +1,14 @@
 {
   "name": "dsh-connect-fast-https",
   "version": "0.0.1",
-  "description": "DSH bundle for conversational management of fast-https web servers: connections, configuration, monitoring, and lifecycle control.",
+  "description": "Read-only Fast-Https CLI integration for DeepSeek Harness",
   "private": true,
   "type": "module",
   "license": "MIT",
   "icon": "./icon.svg",
   "repository": {
     "type": "git",
-    "url": "https://gitee.com/ncepu-bj/dsh-connect-fast-https.git"
+    "url": "git+https://github.com/ncepu-iDealStudio/dsh-connect-fast-https.git"
   },
   "engines": {
     "node": ">=24.9.0",
@@ -29,12 +29,12 @@
     "icon.svg",
     "lib",
     "locale",
-    "docs",
     "skills"
   ],
   "scripts": {
     "check": "node scripts/check.mjs",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "verify": "pnpm run check && pnpm test && node scripts/contract-check.mjs && node scripts/pack-check.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.1.0",
@@ -55,5 +55,6 @@
     "@deepseek-ai/cordis": "~4.1.0",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
     "@deepseek-ai/schemastery": "~3.19.0"
-  }
+  },
+  "packageManager": "pnpm@11.25.0"
 }

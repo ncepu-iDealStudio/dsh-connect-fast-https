@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Connect fast-https",
-    "description": "Manage self-hosted fast-https web servers through conversation: connections, configuration files, logs, monitoring, and start/stop control."
+    "description": "Read-only service, configuration and certificate checks through the Fast-Https CLI."
   }
 }

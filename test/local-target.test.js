@@ -1,117 +1,87 @@
-/**
- * Local-transport integration test against a real temporary directory.
- *
- * The transport is exercised through a `node:fs/promises` adapter that mimics
- * the `ctx.fs` surface, so file listing, bounded reads, backups, and path
- * containment are verified against real files instead of a mock.
- */
-
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile, mkdir, stat, readdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { after, before, test } from 'node:test'
-import { createLocalTarget } from '../lib/local-target.js'
+import { test } from 'node:test'
 import { Config } from '../lib/config.js'
+import { ServerRegistry } from '../lib/service.js'
+import { runCli } from '../lib/cli/run.js'
+import { fakeSubprocess } from './subprocess-stub.js'
 
-/** A `ctx.fs`-shaped adapter over `node:fs/promises`. */
-const fsAdapter = {
-  async resolve(path) {
-    return { path }
-  },
-  async stat(target) {
-    try {
-      const info = await stat(target.path)
-      return { type: info.isDirectory() ? 'directory' : 'file', size: info.size, version: String(info.mtimeMs) }
-    } catch {
-      return undefined
-    }
-  },
-  async listDir(target) {
-    const entries = await readdir(target.path, { withFileTypes: true })
-    return entries.map((entry) => ({
-      name: entry.name,
-      type: entry.isDirectory() ? 'directory' : 'file',
-      target: { path: join(target.path, entry.name) },
-    }))
-  },
-  async readBytes(target, _signal, maxBytes) {
-    const buffer = await readFile(target.path)
-    return new Uint8Array(buffer.subarray(0, maxBytes))
-  },
-  async writeText(target, content) {
-    await writeFile(target.path, content, 'utf8')
-    return { version: '1' }
-  },
+const signal = new AbortController().signal
+const local = { id: 'lab-a' }
+const remote = { id: 'lab-b', mode: 'ssh', ssh: { host: 'example.org', user: 'reader' } }
+function setup(servers, subprocess = fakeSubprocess()) {
+  const registry = new ServerRegistry({
+    config: Config({ servers }),
+    subprocess: () => subprocess,
+    fs: () => assert.fail('filesystem must not be requested'),
+    credentials: () => assert.fail('credentials must not be requested'),
+  })
+  return { registry, calls: subprocess.calls }
 }
 
-let root
-let target
+test('duplicate, ambiguous and empty target ids fail before use', () => {
+  for (const id of ['lab-a', 'LAB-A', ' lab-a ', ' ', 'ｌab-a']) {
+    assert.throws(() => setup([local, { id }]), /Invalid or duplicate/)
+  }
+})
 
-before(async () => {
-  root = await mkdtemp(join(tmpdir(), 'fast-https-test-'))
-  await mkdir(join(root, 'conf'), { recursive: true })
-  await mkdir(join(root, 'logs'), { recursive: true })
-  await writeFile(join(root, 'conf', 'app.yml'), 'listen: 443\n', 'utf8')
-  await writeFile(join(root, 'logs', 'access.log'), 'GET / 200\n', 'utf8')
-  target = createLocalTarget({
-    config: Config({
-      servers: [{
-        id: 'local1',
-        mode: 'local',
-        paths: { configDir: join(root, 'conf'), logDir: join(root, 'logs') },
-      }],
-    }).servers[0],
-    fs: fsAdapter,
-    subprocess: undefined,
-    limits: { maxReadBytes: 1024, commandTimeoutSecs: 5, backupBeforeWrite: true },
+for (const entry of [local, remote]) {
+  test(entry.id + ' has no filesystem or shell probe surface', async () => {
+    const { registry, calls } = setup([entry])
+    const target = registry.require(entry.id)
+    for (const key of ['list', 'readFile', 'probe', 'setDiscoveredRoots']) assert.equal(target[key], undefined)
+    assert.equal((await registry.readLogs(entry.id)).error.code, 'CAPABILITY_UNAVAILABLE')
+    assert.equal(calls.length, 0)
+    assert.equal((await registry.probe(entry.id, signal)).success, true)
+    assert.equal(calls.length, 1)
+    const expected = ['fast-https', 'service', 'version', '--json']
+    if (entry.mode === 'ssh') {
+      assert.deepEqual(calls[0].slice(-4), expected.map(arg => "'"+arg+"'"))
+    } else assert.deepEqual(calls[0], expected)
   })
-})
 
-after(async () => {
-  if (root !== undefined) await rm(root, { recursive: true, force: true })
-})
-
-test('probe reports readable directories', async () => {
-  const result = await target.probe(new AbortController().signal)
-  assert.equal(result.ok, true)
-})
-
-test('list returns names relative to the requested root', async () => {
-  const entries = await target.list('config', '', new AbortController().signal)
-  assert.deepEqual(entries.map((entry) => entry.path).sort(), ['app.yml'])
-})
-
-test('readFile returns the file content', async () => {
-  const file = await target.readFile('config', 'app.yml', new AbortController().signal)
-  assert.equal(file.text, 'listen: 443\n')
-  assert.equal(file.truncated, false)
-})
-
-test('readFile truncates a file above the byte cap', async () => {
-  await writeFile(join(root, 'logs', 'big.log'), 'x'.repeat(4096), 'utf8')
-  const file = await target.readFile('log', 'big.log', new AbortController().signal)
-  assert.equal(file.text.length, 1024)
-  assert.equal(file.truncated, true)
-})
-
-test('UT-10 a traversal path is refused before touching the filesystem', async () => {
-  await assert.rejects(
-    () => target.readFile('config', '../../etc/passwd', new AbortController().signal),
-    /\.\./,
-  )
-})
-
-test('a missing root directory is reported by probe rather than thrown', async () => {
-  const other = createLocalTarget({
-    config: Config({
-      servers: [{ id: 'broken', mode: 'local', paths: { configDir: join(root, 'nope'), logDir: join(root, 'logs') } }],
-    }).servers[0],
-    fs: fsAdapter,
-    subprocess: undefined,
-    limits: { maxReadBytes: 1024, commandTimeoutSecs: 5, backupBeforeWrite: true },
+  test(entry.id + ' denied reads have no process side effects', async () => {
+    const { registry, calls } = setup([{ ...entry, allow: { read: false } }])
+    for (const method of ['probe', 'info', 'discover', 'configTest', 'serviceStatus', 'runtimeStatus', 'readLogs']) {
+      await assert.rejects(() => registry[method](entry.id, signal), /does not allow/)
+    }
+    assert.equal(calls.length, 0)
   })
-  const result = await other.probe(new AbortController().signal)
-  assert.equal(result.ok, false)
-  assert.match(result.detail, /does not exist/)
+}
+
+test('a failing runtime query cannot trigger an HTTP fallback', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected fetch'))
+  const subprocess = fakeSubprocess()
+  const { registry } = setup([{ ...local, apiBaseUrl: 'https://example.org' }], {
+    ...subprocess,
+    spawn({ argv }) {
+      subprocess.calls.push(argv)
+      return {
+        done: Promise.resolve({ exitCode: 1 }),
+        collected: { stdout: { readFrom: () => ({ text: 'invalid' }) } },
+      }
+    },
+  })
+  const result = await registry.runtimeStatus(local.id, signal)
+  assert.equal(result.success, false)
+  assert.equal(subprocess.calls.length, 1)
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('bare path exception requires exact command, full shape and successful exit', async () => {
+  const paths = { config: '/x', cert: '/c', log: '/l', pid: '/p', root_crt: '/r', state: '/s' }
+  for (const [command, body, exitCode] of [
+    ['service status', paths, 0], ['config path', paths, 1],
+    ['config path', { ...paths, cert: '' }, 0], ['config validate', { ok: true, data: { valid: true } }, 5],
+  ]) {
+    const target = { execCli: async () => ({ stdout: JSON.stringify(body), stderr: '', exitCode }) }
+    const result = await runCli(target, ['fast-https', ...command.split(' '), '--json'], signal)
+    assert.equal(result.envelope.ok, false)
+  }
+})
+
+test('mixed local and remote calls preserve explicit target ids', async () => {
+  const { registry } = setup([local, remote])
+  const results = await Promise.all([remote, local].map(entry => registry.info(entry.id, signal)))
+  assert.deepEqual(results.map(r => r.server_id), ['lab-b', 'lab-a'])
+  assert.ok(results.every(r => r.success))
 })

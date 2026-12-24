@@ -59,8 +59,6 @@ test('mounting registers the read-only fast_https tools and disposes them', () =
   assert.deepEqual([...ctx.registered.keys()].sort(), [
     'fast_https_cert',
     'fast_https_config',
-    'fast_https_files',
-    'fast_https_logs',
     'fast_https_runtime',
     'fast_https_server',
     'fast_https_service',
@@ -94,9 +92,9 @@ test('fast_https_server list works with no configured servers', async () => {
 test('a missing server id is refused with an actionable message', async () => {
   const ctx = createContext()
   apply(ctx, config)
-  const tool = ctx.registered.get('fast_https_files')
+  const tool = ctx.registered.get('fast_https_service')
   await assert.rejects(
-    () => tool.execute({ action: 'list', path: '' }, { signal: new AbortController().signal }),
+    () => tool.execute({ action: 'status' }, { signal: new AbortController().signal }),
     /no fast-https server is configured yet/,
   )
 })

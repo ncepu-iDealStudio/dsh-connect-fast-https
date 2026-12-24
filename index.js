@@ -2,9 +2,7 @@
  * Host half of the dsh-connect-fast-https bundle.
  *
  * The plugin owns a `ServerRegistry` built from its Config and registers the
- * `fast_https_*` tools on `ctx.tools`. Optional services (`fs`, `subprocess`,
- * `credentials`) are declared in `inject` so a profile that lacks one leaves
- * the plugin inactive instead of failing its mount.
+ * `fast_https_*` tools on `ctx.tools`. Only subprocess is needed for CLI access.
  *
  * @module dsh-connect-fast-https
  */
@@ -19,9 +17,7 @@ export { Config }
 export const name = 'dsh-connect-fast-https'
 
 /**
- * Services the plugin uses. Only `tools` is required: `fs`, `subprocess` and
- * `credentials` are resolved lazily, so a profile that lacks one still mounts
- * the plugin and reports the missing service when a target needs it.
+ * The tool registry is required. Targets use the host subprocess service.
  */
 export const inject = ['tools']
 
@@ -40,9 +36,7 @@ export function apply(ctx, config) {
 
   const registry = new ServerRegistry({
     config,
-    fs: () => ctx.get('fs'),
     subprocess: () => ctx.get('subprocess'),
-    credentials: () => ctx.get('credentials'),
   })
 
   ctx.effect(() => registerTools(ctx.tools, registry), 'dsh-connect-fast-https.tools')

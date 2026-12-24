@@ -32,8 +32,12 @@ test('UT-01 argv whitelist rejects an unknown command before any process starts'
 })
 
 test('UT-02 injected metacharacters stay a single argv element', () => {
-  const argv = buildCliArgv('fast-https', 'site show', ['ex ample', "a'b", 'x; rm', 'a|b', 'a\nb'])
-  assert.deepEqual(argv, ['fast-https', 'site', 'show', 'ex ample', "a'b", 'x; rm', 'a|b', 'a\nb', '--json'])
+  for (const name of ['ex ample', "a'b", 'x; rm', 'a|b', 'a\nb']) {
+    assert.deepEqual(buildCliArgv('fast-https', 'site show', [name]),
+      ['fast-https', 'site', 'show', name, '--json'])
+  }
+  assert.throws(() => buildCliArgv('fast-https', 'site show', ['--config']))
+  assert.throws(() => buildCliArgv('fast-https', 'cert check', ['--help']))
 })
 
 test('UT-03 a successful CLI envelope becomes a successful tool result', () => {

@@ -20,8 +20,8 @@ fast-https DSH Plugin 是交互式运维助手。它理解管理员的问题，�
 
 ## 推荐执行步骤
 
-1. 调用 `fast_https_server` 的 `list`，确认目标。
-2. 多台服务器时，后续每次调用都带上 `server`。
+1. 调用 `fast_https_server` 的 `list`，确认当前允许读取的授权目标 ID（`list` 为集合操作，不绑定单一 `server_id`）。
+2. 多台服务器时，即使配置了 `defaultServer`，后续每次单目标调用都必须显式传入精确的 `server` ID（区分大小写，不得传入 label、`all` 或通配符）。
 3. 用 `info` 读取版本和路径。若结果带有 log 路径说明，告诉管理员该路径可能只是布局默认值。
 
 ## 使用的工具

@@ -37,9 +37,9 @@
     "verify": "pnpm run check && pnpm test && node scripts/contract-check.mjs && node scripts/pack-check.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/cordis": "~4.1.0 || ~4.2.0",
+    "@deepseek-ai/dsh-tools": "^0.2.2-rc.1 || ^0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "~3.19.0 || ~3.20.0"
   },
   "dsh": {
     "manifestVersion": 1,

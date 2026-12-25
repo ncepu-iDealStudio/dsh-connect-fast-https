@@ -39,5 +39,10 @@ export function apply(ctx, config) {
     subprocess: () => ctx.get('subprocess'),
   })
 
+  const defaultState = registry.inspectDefaultServer()
+  if (defaultState.status === 'invalid' || defaultState.status === 'unknown' || defaultState.status === 'not-allowed') {
+    log.warn('configured defaultServer is not usable for read operations and will be refused unless an explicit authorized server id is provided')
+  }
+
   ctx.effect(() => registerTools(ctx.tools, registry), 'dsh-connect-fast-https.tools')
 }

@@ -19,7 +19,7 @@
 
 ## 推荐执行步骤
 
-1. 确认目标服务器。
+1. 通过 `fast_https_server` 的 `list` 确认精确的授权目标 ID；多台服务器时必须显式传入 `server`，不得传 label、`all` 或通配符。
 2. 调用 `fast_https_service`，action 为 `status`。
 3. 报告运行状态及来源，仅在结果中存在 pid 时展示。
 

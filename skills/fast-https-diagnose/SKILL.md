@@ -25,7 +25,7 @@
 
 大量 502 时按这个顺序，并且只使用只读工具：
 
-1. `fast_https_server` 确认服务器。
+1. `fast_https_server` 的 `list` 确认精确的授权目标 ID；多台服务器时每次调用都显式传入 `server`，不得传 label、`all` 或通配符。
 2. `fast_https_service` 读取 status。
 3. 仅在官方日志接入通过验证后用 `fast_https_logs` 查询错误日志，否则跳过。
 4. 仅在官方运行时通道通过验证后用 `fast_https_runtime` 查询。没有数据时写明空缺，不要解析访问日志来冒充。

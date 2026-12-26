@@ -6,7 +6,12 @@
  */
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { toolErrorMessage } from '@deepseek-ai/dsh-tools/pipeline'
 import { apply, Config } from '../index.js'
 import { ErrorCodes } from '../lib/cli/errors.js'
 import { classifySshFailure, isHostKeyFailure, runCli } from '../lib/cli/run.js'
@@ -192,7 +197,8 @@ test('SSH-01 legal remote command argv structure, quoting, and host compatibilit
   assert.deepEqual(argv.slice(sep + 2), remoteArgv.map(shellQuote))
   assert.ok(argv.slice(0, sep).includes('-p'))
   assert.equal(argv[argv.indexOf('-p') + 1], '2222')
-  assert.equal(argv[argv.indexOf('-i') + 1], '/etc/fast-https-ops/id_ed25519')
+  assert.ok(extractOptionValues(argv).includes('IdentityFile=/etc/fast-https-ops/id_ed25519'))
+  assert.equal(argv.slice(0, sep)[argv.slice(0, sep).indexOf('-F') + 1], 'none')
 
   // Default port 22 omits -p so SSH aliases with custom Port in ssh_config remain compatible.
   for (const host of ['lab.example.org', '192.0.2.10', '2001:db8::1', 'fe80::1%eth0', 'prod-edge-alias']) {
@@ -636,8 +642,11 @@ test('SSH-17 explicit privateKeyPath enforces IdentitiesOnly=yes while omitted k
     extraArgs: [],
   }, ['fast-https', 'service', 'version', '--json'])
   const withKeyOpts = extractOptionValues(withKey)
+  assert.equal(withKey[withKey.indexOf('-F') + 1], 'none')
   assert.ok(withKeyOpts.includes('IdentitiesOnly=yes'))
-  assert.equal(withKey[withKey.indexOf('-i') + 1], '/etc/ops/edge-1.key')
+  assert.ok(withKeyOpts.includes('IdentityAgent=none'))
+  assert.ok(withKeyOpts.includes('CertificateFile=none'))
+  assert.ok(withKeyOpts.includes('IdentityFile=/etc/ops/edge-1.key'))
   assert.ok(withKeyOpts.includes('ForwardAgent=no'))
   assert.ok(withKeyOpts.includes('ControlMaster=no'))
   assert.ok(withKeyOpts.includes('ControlPath=none'))
@@ -652,7 +661,9 @@ test('SSH-17 explicit privateKeyPath enforces IdentitiesOnly=yes while omitted k
     extraArgs: [],
   }, ['fast-https', 'service', 'version', '--json'])
   const agentOpts = extractOptionValues(agentMode)
+  assert.equal(agentMode.slice(0, agentMode.indexOf('--')).includes('-F'), false)
   assert.equal(agentOpts.includes('IdentitiesOnly=yes'), false, 'must keep ssh-agent compatibility when privateKeyPath is unset')
+  assert.equal(agentOpts.some((opt) => opt.startsWith('IdentityFile=')), false)
   assert.equal(agentMode.includes('-i'), false)
   assert.ok(agentOpts.includes('ForwardAgent=no'))
   assert.ok(agentOpts.includes('ControlMaster=no'))
@@ -680,7 +691,8 @@ test('SSH-18 user abort and overall timeout preserve AbortError / OPERATION_TIME
     () => abortRegistry.serviceStatus('edge-1', midCtrl.signal),
     (error) => error instanceof Error
       && error.name === 'AbortError'
-      && /remote.*not confirmed/i.test(error.message),
+      && error.terminationState === 'local-exited'
+      && /remote command exit is unknown/i.test(error.message),
   )
   assert.equal(abortSubprocess.calls.length, 1)
 
@@ -715,7 +727,8 @@ test('SSH-18 user abort and overall timeout preserve AbortError / OPERATION_TIME
     (error) => error instanceof Error
       && error.name === 'AbortError'
       && error.hostResponded === false
-      && /without confirmed local SSH or remote command exit/i.test(error.message),
+      && error.terminationState === 'grace-timeout'
+      && /local SSH and remote command exit states are unknown/i.test(error.message),
   )
   assert.equal(stuckTerminate, 1)
 
@@ -726,7 +739,7 @@ test('SSH-18 user abort and overall timeout preserve AbortError / OPERATION_TIME
   assert.equal(timedOut.success, false)
   assert.equal(timedOut.server_id, 'edge-1')
   assert.equal(timedOut.error.code, ErrorCodes.OPERATION_TIMEOUT)
-  assert.match(timedOut.error.message, /not confirm remote/i)
+  assert.match(timedOut.error.message, /remote command exit is unknown/i)
   assert.equal(timeoutSubprocess.calls.length, 1)
   assert.equal(timeoutSubprocess.terminateCalls, 1)
 })
@@ -883,14 +896,16 @@ test('SSH-20 interleaved multi-SSH executions keep identity, options, failures, 
   const betaCall = subprocess.calls.find((c) => c.includes('ops-b@beta.example.org'))
   const gammaCall = subprocess.calls.find((c) => c.includes('ops-c@gamma.example.org'))
 
-  assert.ok(alphaCall.includes('/etc/keys/alpha.key'))
-  assert.equal(alphaCall.includes('/etc/keys/beta.key'), false)
+  assert.ok(alphaCall.includes('IdentityFile=/etc/keys/alpha.key'))
+  assert.equal(alphaCall.some((arg) => arg.includes('/etc/keys/beta.key')), false)
   assert.ok(alphaCall.includes('IdentitiesOnly=yes'))
+  assert.ok(alphaCall.includes('IdentityAgent=none'))
   assert.ok(alphaCall.includes('UserKnownHostsFile=/etc/kh/alpha'))
 
-  assert.ok(betaCall.includes('/etc/keys/beta.key'))
-  assert.equal(betaCall.includes('/etc/keys/alpha.key'), false)
+  assert.ok(betaCall.includes('IdentityFile=/etc/keys/beta.key'))
+  assert.equal(betaCall.some((arg) => arg.includes('/etc/keys/alpha.key')), false)
   assert.ok(betaCall.includes('IdentitiesOnly=yes'))
+  assert.ok(betaCall.includes('IdentityAgent=none'))
   assert.ok(betaCall.includes('UserKnownHostsFile=/etc/kh/beta'))
 
   assert.equal(gammaCall.includes('-i'), false)
@@ -1039,5 +1054,528 @@ test('SSH classifier unit tests and DSH tool execute/render end-to-end coverage'
     assert.match(rendered, /remote-node: CLI_NOT_FOUND/)
   } finally {
     ctx.teardown()
+  }
+})
+
+function hasOpenSshClient() {
+  const probe = spawnSync('ssh', ['-V'], { encoding: 'utf8' })
+  return !probe.error && (probe.status === 0 || /OpenSSH/i.test(`${probe.stdout ?? ''}${probe.stderr ?? ''}`))
+}
+
+function parseSshG(stdout) {
+  /** @type {Map<string, string[]>} */
+  const map = new Map()
+  for (const rawLine of String(stdout ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const space = line.indexOf(' ')
+    if (space <= 0) continue
+    const key = line.slice(0, space).toLowerCase()
+    const val = line.slice(space + 1)
+    if (!map.has(key)) map.set(key, [])
+    map.get(key).push(val)
+  }
+  return map
+}
+
+test('R01-01 explicit privateKeyPath enforces -F none isolation and rejects bare SSH host aliases', () => {
+  const argv = sshArgv({
+    host: '192.0.2.10',
+    port: 22,
+    user: 'fhreader',
+    connectTimeoutSecs: 10,
+    knownHostsFile: '/etc/ops/known_hosts',
+    privateKeyPath: '/etc/ops/edge.key',
+    extraArgs: [],
+  }, ['fast-https', 'service', 'version', '--json'])
+
+  const sep = argv.indexOf('--')
+  const head = argv.slice(0, sep)
+  const opts = extractOptionValues(argv)
+
+  assert.equal(head[head.indexOf('-F') + 1], 'none', 'explicit privateKeyPath mode must pass -F none')
+  assert.equal(head.includes('-i'), false, 'explicit privateKeyPath mode must use -o IdentityFile= instead of -i to prevent silent default key fallback')
+  assert.equal(head[head.indexOf('-p') + 1], '22', 'isolated key mode must pass explicit -p port')
+  for (const required of [
+    'IdentityFile=/etc/ops/edge.key',
+    'IdentitiesOnly=yes',
+    'IdentityAgent=none',
+    'CertificateFile=none',
+    'PreferredAuthentications=publickey',
+    'PubkeyAuthentication=yes',
+    'HostbasedAuthentication=no',
+    'GSSAPIAuthentication=no',
+    'ForwardX11=no',
+    'ForwardX11Trusted=no',
+    'UpdateHostKeys=no',
+    'ConnectionAttempts=1',
+    'Tunnel=no',
+    'StrictHostKeyChecking=yes',
+  ]) {
+    assert.ok(opts.includes(required), `expected option ${required}`)
+  }
+
+  // Bare SSH aliases combined with privateKeyPath must be explicitly rejected rather than silently misconnecting under -F none.
+  for (const alias of ['prod-edge', 'web1', 'h']) {
+    assert.throws(
+      () => validateSshConfig({
+        host: alias,
+        port: 22,
+        user: 'fhreader',
+        connectTimeoutSecs: 10,
+        knownHostsFile: '',
+        privateKeyPath: '/etc/ops/edge.key',
+        extraArgs: [],
+      }, 'edge-alias'),
+      /alias|FQDN|IP|privateKeyPath/i,
+      `must reject bare alias ${alias} combined with privateKeyPath`,
+    )
+  }
+
+  // Host compatibility mode (empty privateKeyPath) omits -F none, accepts bare aliases, and still locks hardened options.
+  const compatArgv = sshArgv({
+    host: 'prod-edge',
+    port: 22,
+    user: 'fhreader',
+    connectTimeoutSecs: 10,
+    knownHostsFile: '',
+    privateKeyPath: '',
+    extraArgs: [],
+  }, ['fast-https', 'service', 'version', '--json'])
+  const compatOpts = extractOptionValues(compatArgv)
+  assert.equal(compatArgv.slice(0, compatArgv.indexOf('--')).includes('-F'), false)
+  for (const locked of [
+    'ForwardX11=no',
+    'ForwardX11Trusted=no',
+    'UpdateHostKeys=no',
+    'ConnectionAttempts=1',
+    'GSSAPIAuthentication=no',
+    'HostbasedAuthentication=no',
+    'PreferredAuthentications=publickey',
+    'Tunnel=no',
+  ]) {
+    assert.ok(compatOpts.includes(locked), `compatibility mode must lock ${locked}`)
+  }
+})
+
+test('R01-02 OpenSSH ssh -G offline effective configuration verifies strict identity isolation and option locking', {
+  skip: hasOpenSshClient() ? false : 'OpenSSH client (ssh) is not installed on this platform',
+}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'fh-ssh-g-test-'))
+  try {
+    const keyA = join(dir, 'key_a')
+    const keyB = join(dir, 'key_b')
+    const missingKey = join(dir, 'missing_key_a')
+    const knownHosts = join(dir, 'known_hosts')
+    const syntheticConfig = join(dir, 'synthetic_ssh_config')
+
+    await writeFile(keyA, 'SYNTHETIC-PLACEHOLDER-NOT-A-REAL-KEY-A\n', { mode: 0o600 })
+    await writeFile(keyB, 'SYNTHETIC-PLACEHOLDER-NOT-A-REAL-KEY-B\n', { mode: 0o600 })
+    await writeFile(knownHosts, '')
+    // Synthetic config with no Match exec or external commands.
+    await writeFile(syntheticConfig, [
+      'Host *',
+      `  IdentityFile ${keyB}`,
+      '  ForwardAgent yes',
+      '  ForwardX11 yes',
+      '  ForwardX11Trusted yes',
+      '  UpdateHostKeys yes',
+      '  ConnectionAttempts 4',
+      '  ControlMaster auto',
+      `  ControlPath ${join(dir, 'cm-%r@%h:%p')}`,
+      '  RequestTTY force',
+      '  PermitLocalCommand yes',
+      '  PasswordAuthentication yes',
+      '  KbdInteractiveAuthentication yes',
+      '  GSSAPIAuthentication yes',
+      '  HostbasedAuthentication yes',
+      '  Tunnel yes',
+      '  StrictHostKeyChecking no',
+      '',
+      'Host prod-alias',
+      '  HostName 192.0.2.55',
+      '  Port 2222',
+      '  ProxyJump jump.example.org',
+      '',
+    ].join('\n'))
+
+    // 1. Explicit privateKeyPath=keyA -> ssh -G effective identityfile must contain ONLY keyA (never keyB or ~/.ssh/id_*).
+    const explicitArgv = sshArgv({
+      host: '192.0.2.10',
+      port: 2222,
+      user: 'fhreader',
+      connectTimeoutSecs: 10,
+      knownHostsFile: knownHosts,
+      privateKeyPath: keyA,
+      extraArgs: [],
+    }, ['fast-https', 'service', 'version', '--json'])
+    const explicitSep = explicitArgv.indexOf('--')
+    const res1 = spawnSync('ssh', ['-G', ...explicitArgv.slice(0, explicitSep + 2)], { encoding: 'utf8' })
+    assert.equal(res1.status, 0, res1.stderr)
+    const cfg1 = parseSshG(res1.stdout)
+    assert.deepEqual(cfg1.get('identityfile'), [keyA])
+    assert.deepEqual(cfg1.get('identitiesonly'), ['yes'])
+    assert.deepEqual(cfg1.get('identityagent'), ['none'])
+    assert.deepEqual(cfg1.get('certificatefile'), ['none'])
+    assert.deepEqual(cfg1.get('preferredauthentications'), ['publickey'])
+    assert.deepEqual(cfg1.get('stricthostkeychecking'), ['true'])
+    assert.deepEqual(cfg1.get('updatehostkeys'), ['false'])
+    assert.deepEqual(cfg1.get('connectionattempts'), ['1'])
+    assert.deepEqual(cfg1.get('forwardx11'), ['no'])
+    assert.deepEqual(cfg1.get('forwardx11trusted'), ['no'])
+    assert.deepEqual(cfg1.get('forwardagent'), ['no'])
+    assert.deepEqual(cfg1.get('clearallforwardings'), ['yes'])
+    assert.deepEqual(cfg1.get('controlmaster'), ['false'])
+    assert.deepEqual(cfg1.get('requesttty'), ['false'])
+    assert.deepEqual(cfg1.get('tunnel'), ['false'])
+    assert.deepEqual(cfg1.get('permitlocalcommand'), ['no'])
+    assert.deepEqual(cfg1.get('gssapiauthentication'), ['no'])
+    assert.deepEqual(cfg1.get('hostbasedauthentication'), ['no'])
+    assert.deepEqual(cfg1.get('passwordauthentication'), ['no'])
+    assert.deepEqual(cfg1.get('kbdinteractiveauthentication'), ['no'])
+    assert.deepEqual(cfg1.get('userknownhostsfile'), [knownHosts])
+    assert.deepEqual(cfg1.get('port'), ['2222'])
+
+    // 2. Explicit privateKeyPath=missingKey -> must NOT fall back to ~/.ssh/id_rsa or keyB.
+    const missingArgv = sshArgv({
+      host: '192.0.2.10',
+      port: 22,
+      user: 'fhreader',
+      connectTimeoutSecs: 10,
+      knownHostsFile: knownHosts,
+      privateKeyPath: missingKey,
+      extraArgs: [],
+    }, ['fast-https', 'service', 'version', '--json'])
+    const missingSep = missingArgv.indexOf('--')
+    const res2 = spawnSync('ssh', ['-G', ...missingArgv.slice(0, missingSep + 2)], { encoding: 'utf8' })
+    assert.equal(res2.status, 0, res2.stderr)
+    const cfg2 = parseSshG(res2.stdout)
+    assert.deepEqual(cfg2.get('identityfile'), [missingKey])
+    assert.deepEqual(cfg2.get('identityagent'), ['none'])
+    assert.deepEqual(cfg2.get('identitiesonly'), ['yes'])
+
+    // 2b. Explicit privateKeyPath containing spaces is quoted safely for -o IdentityFile= without OpenSSH parse errors.
+    const spacedKey = join(dir, 'key with space')
+    await writeFile(spacedKey, 'SYNTHETIC-PLACEHOLDER-SPACED\n', { mode: 0o600 })
+    const spacedArgv = sshArgv({
+      host: '192.0.2.10',
+      port: 22,
+      user: 'fhreader',
+      connectTimeoutSecs: 10,
+      knownHostsFile: knownHosts,
+      privateKeyPath: spacedKey,
+      extraArgs: [],
+    }, ['fast-https', 'service', 'version', '--json'])
+    const spacedSep = spacedArgv.indexOf('--')
+    const res2b = spawnSync('ssh', ['-G', ...spacedArgv.slice(0, spacedSep + 2)], { encoding: 'utf8' })
+    assert.equal(res2b.status, 0, res2b.stderr)
+    const cfg2b = parseSshG(res2b.stdout)
+    assert.deepEqual(cfg2b.get('identityfile'), [spacedKey])
+
+    // 3. Compatibility mode (no privateKeyPath) against synthetic config -> keeps alias HostName/Port/ProxyJump while overriding unsafe options.
+    const compatArgv = sshArgv({
+      host: 'prod-alias',
+      port: 22,
+      user: 'fhreader',
+      connectTimeoutSecs: 10,
+      knownHostsFile: '',
+      privateKeyPath: '',
+      extraArgs: [],
+    }, ['fast-https', 'service', 'version', '--json'])
+    const compatSep = compatArgv.indexOf('--')
+    const res3 = spawnSync('ssh', ['-G', '-F', syntheticConfig, ...compatArgv.slice(0, compatSep + 2)], { encoding: 'utf8' })
+    assert.equal(res3.status, 0, res3.stderr)
+    const cfg3 = parseSshG(res3.stdout)
+    assert.deepEqual(cfg3.get('hostname'), ['192.0.2.55'])
+    assert.deepEqual(cfg3.get('port'), ['2222'])
+    assert.deepEqual(cfg3.get('proxyjump'), ['jump.example.org'])
+    assert.deepEqual(cfg3.get('stricthostkeychecking'), ['true'])
+    assert.deepEqual(cfg3.get('updatehostkeys'), ['false'])
+    assert.deepEqual(cfg3.get('connectionattempts'), ['1'])
+    assert.deepEqual(cfg3.get('forwardx11'), ['no'])
+    assert.deepEqual(cfg3.get('forwardx11trusted'), ['no'])
+    assert.deepEqual(cfg3.get('forwardagent'), ['no'])
+    assert.deepEqual(cfg3.get('clearallforwardings'), ['yes'])
+    assert.deepEqual(cfg3.get('controlmaster'), ['false'])
+    assert.deepEqual(cfg3.get('requesttty'), ['false'])
+    assert.deepEqual(cfg3.get('tunnel'), ['false'])
+    assert.deepEqual(cfg3.get('permitlocalcommand'), ['no'])
+    assert.deepEqual(cfg3.get('gssapiauthentication'), ['no'])
+    assert.deepEqual(cfg3.get('hostbasedauthentication'), ['no'])
+    assert.deepEqual(cfg3.get('passwordauthentication'), ['no'])
+    assert.deepEqual(cfg3.get('kbdinteractiveauthentication'), ['no'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('R02-01 SSH host runtime errors and AbortErrors never leak secrets through apply -> execute -> render -> DSH toolErrorMessage', async () => {
+  const markers = [
+    '/etc/secret-keys/prod_ed25519',
+    '10.88.77.66',
+    'SYNTH_TOKEN_R02_AAA',
+    'SYNTH_SECRET_R02_BBB',
+  ]
+  const leakyDetail = `EIO reading ${markers[0]} for ${markers[1]} Bearer ${markers[2]} secret=${markers[3]}`
+
+  const assertNoLeak = (payload) => {
+    const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
+    for (const marker of markers) {
+      assert.equal(serialized.includes(marker), false, `leaked sensitive marker: ${marker}`)
+    }
+  }
+
+  // 1. resolveExecutable throws generic EIO -> structured CONNECTION_FAILED (subprocess not started), zero leak
+  const subResolveEio = {
+    async resolveExecutable() {
+      const err = Object.assign(new Error(leakyDetail), { code: 'EIO', cause: new Error(leakyDetail) })
+      throw err
+    },
+    spawn() { assert.fail('spawn must not run') },
+  }
+  const ctx1 = mountPlugin([sshServer()], subResolveEio)
+  try {
+    const tool = ctx1.registered.get('fast_https_service')
+    const res = await tool.execute({ action: 'status', server: 'edge-1' }, { signal })
+    const rendered = tool.output.render({ action: 'status', server: 'edge-1' }, res)[0].text
+    assert.equal(res.success, false)
+    assert.equal(res.server_id, 'edge-1')
+    assert.equal(res.error.code, ErrorCodes.CONNECTION_FAILED)
+    assert.match(res.error.message, /not started/i)
+    assertNoLeak(res)
+    assertNoLeak(rendered)
+  } finally {
+    ctx1.teardown()
+  }
+
+  // 2. subprocess.spawn throws generic EIO -> structured CONNECTION_FAILED (subprocess not started), zero leak
+  const subSpawnEio = {
+    async resolveExecutable(name) { return `/usr/bin/${name}` },
+    spawn() {
+      const err = Object.assign(new Error(leakyDetail), { code: 'EIO', cause: new Error(leakyDetail) })
+      throw err
+    },
+  }
+  const ctx2 = mountPlugin([sshServer()], subSpawnEio)
+  try {
+    const tool = ctx2.registered.get('fast_https_service')
+    const res = await tool.execute({ action: 'status', server: 'edge-1' }, { signal })
+    const rendered = tool.output.render({ action: 'status', server: 'edge-1' }, res)[0].text
+    assert.equal(res.success, false)
+    assert.equal(res.error.code, ErrorCodes.CONNECTION_FAILED)
+    assert.match(res.error.message, /not started/i)
+    assertNoLeak(res)
+    assertNoLeak(rendered)
+  } finally {
+    ctx2.teardown()
+  }
+
+  // 3. handle.done rejects with generic EIO -> structured CONNECTION_FAILED (exit states unknown), zero leak
+  const subDoneReject = {
+    async resolveExecutable(name) { return `/usr/bin/${name}` },
+    spawn() {
+      return {
+        done: Promise.reject(Object.assign(new Error(leakyDetail), { code: 'EIO', cause: new Error(leakyDetail) })),
+        terminate() {},
+        collected: {
+          stdout: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) },
+          stderr: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) },
+        },
+      }
+    },
+  }
+  const ctx3 = mountPlugin([sshServer()], subDoneReject)
+  try {
+    const tool = ctx3.registered.get('fast_https_service')
+    const res = await tool.execute({ action: 'status', server: 'edge-1' }, { signal })
+    const rendered = tool.output.render({ action: 'status', server: 'edge-1' }, res)[0].text
+    assert.equal(res.success, false)
+    assert.equal(res.error.code, ErrorCodes.CONNECTION_FAILED)
+    assert.match(res.error.message, /unknown/i)
+    assertNoLeak(res)
+    assertNoLeak(rendered)
+  } finally {
+    ctx3.teardown()
+  }
+
+  // 4. AbortSignal with custom string reason containing secrets -> AbortError without leaking reason via toolErrorMessage
+  const customReasonCtrl = new AbortController()
+  customReasonCtrl.abort(`user cancelled ${leakyDetail}`)
+  const ctx4 = mountPlugin([sshServer()], createSshSubprocess(() => assert.fail('must not spawn')))
+  try {
+    const tool = ctx4.registered.get('fast_https_service')
+    let caught
+    try {
+      await tool.execute({ action: 'status', server: 'edge-1' }, { signal: customReasonCtrl.signal })
+    } catch (error) {
+      caught = error
+    }
+    assert.ok(caught instanceof Error && caught.name === 'AbortError')
+    assert.equal('cause' in caught && caught.cause !== undefined, false)
+    const dshMsg = toolErrorMessage(caught)
+    assertNoLeak(dshMsg)
+    assert.match(dshMsg, /before starting/i)
+  } finally {
+    ctx4.teardown()
+  }
+
+  // 5. resolveExecutable throws AbortError carrying sensitive message -> sanitized AbortError via toolErrorMessage
+  const subLeakyAbort = {
+    async resolveExecutable() {
+      throw new DOMException(`aborted ${leakyDetail}`, 'AbortError')
+    },
+    spawn() { assert.fail('must not spawn') },
+  }
+  const ctx5 = mountPlugin([sshServer()], subLeakyAbort)
+  try {
+    const tool = ctx5.registered.get('fast_https_service')
+    let caught
+    try {
+      await tool.execute({ action: 'status', server: 'edge-1' }, { signal })
+    } catch (error) {
+      caught = error
+    }
+    assert.ok(caught instanceof Error && caught.name === 'AbortError')
+    assert.equal('cause' in caught && caught.cause !== undefined, false)
+    const dshMsg = toolErrorMessage(caught)
+    assertNoLeak(dshMsg)
+    assert.match(dshMsg, /before starting/i)
+  } finally {
+    ctx5.teardown()
+  }
+
+  // 6. DSH SUBPROCESS_SPAWN_NOT_FOUND maps cleanly to CONNECTION_FAILED without leaking raw detail
+  const subSpawnNotFound = {
+    async resolveExecutable(name) { return `/usr/bin/${name}` },
+    spawn() {
+      throw Object.assign(new Error(`cannot start "ssh": ${leakyDetail}`), { code: 'SUBPROCESS_SPAWN_NOT_FOUND' })
+    },
+  }
+  const ctx6 = mountPlugin([sshServer()], subSpawnNotFound)
+  try {
+    const tool = ctx6.registered.get('fast_https_service')
+    const res = await tool.execute({ action: 'status', server: 'edge-1' }, { signal })
+    assert.equal(res.success, false)
+    assert.equal(res.error.code, ErrorCodes.CONNECTION_FAILED)
+    assert.match(res.error.message, /local ssh/i)
+    assertNoLeak(res)
+  } finally {
+    ctx6.teardown()
+  }
+})
+
+test('R02-02 SSH abort and timeout distinguish not-started, local-exited, host-error, and grace-timeout states', { timeout: 5000 }, async () => {
+  // 1. In-flight abort where handle.done rejects -> hostResponded=true, MUST NOT claim local process exited
+  const rejectCtrl = new AbortController()
+  const rejectSub = {
+    async resolveExecutable(name) { return `/usr/bin/${name}` },
+    spawn({ signal: spawnSignal }) {
+      let fail = () => {}
+      const done = new Promise((_, reject) => { fail = reject })
+      spawnSignal?.addEventListener('abort', () => fail(new Error('host IPC error /etc/secret')), { once: true })
+      return {
+        done,
+        terminate() {},
+        collected: {
+          stdout: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) },
+          stderr: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) },
+        },
+      }
+    },
+  }
+  const regReject = createRegistry([sshServer()], rejectSub, { commandTimeoutSecs: 5 })
+  setTimeout(() => rejectCtrl.abort('sensitive-reason-marker'), 10)
+  let caught
+  try {
+    await regReject.serviceStatus('edge-1', rejectCtrl.signal)
+  } catch (error) {
+    caught = error
+  }
+  assert.ok(caught instanceof Error && caught.name === 'AbortError')
+  assert.equal(caught.hostResponded, true)
+  assert.equal(caught.terminationState, 'host-error')
+  assert.equal(caught.message.includes('sensitive-reason-marker'), false)
+  assert.equal(caught.message.includes('/etc/secret'), false)
+  assert.equal(/local SSH process exited/i.test(caught.message), false, 'host error must not be reported as confirmed local process exit')
+  assert.match(caught.message, /host reported an error/i)
+  assert.match(caught.message, /local SSH and remote command exit states are unknown/i)
+
+  // 2. Overall timeout where handle.done rejects -> OPERATION_TIMEOUT noting host error and unknown local/remote exit
+  const timeoutRejectSub = {
+    async resolveExecutable(name) { return `/usr/bin/${name}` },
+    spawn() {
+      let fail = () => {}
+      const done = new Promise((_, reject) => { fail = reject })
+      return {
+        done,
+        terminate() {
+          setTimeout(() => fail(new Error('host EIO /secret/key')), 5)
+        },
+        collected: {
+          stdout: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) },
+          stderr: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) },
+        },
+      }
+    },
+  }
+  const regTimeoutReject = createRegistry([sshServer()], timeoutRejectSub, { commandTimeoutSecs: 0.015 })
+  const timeoutRes = await regTimeoutReject.serviceStatus('edge-1', signal)
+  assert.equal(timeoutRes.success, false)
+  assert.equal(timeoutRes.error.code, ErrorCodes.OPERATION_TIMEOUT)
+  assert.equal(timeoutRes.error.message.includes('/secret/key'), false)
+  assert.match(timeoutRes.error.message, /host reported an error/i)
+  assert.match(timeoutRes.error.message, /unknown/i)
+})
+
+test('R03-01 incomplete error/success JSON envelopes never override SSH failures or pass as valid business output', async () => {
+  // 1. SSH exitCode=255, stdout={"ok":false}, stderr=Host key verification failed. -> CONNECTION_FAILED
+  const r1 = await createRegistry([sshServer()], createSshSubprocess(() => ({
+    exitCode: 255,
+    stdout: '{"ok":false}',
+    stderr: 'Host key verification failed.\n',
+  }))).serviceStatus('edge-1', signal)
+  assert.equal(r1.success, false)
+  assert.equal(r1.error.code, ErrorCodes.CONNECTION_FAILED)
+
+  // 2. SSH exitCode=255, stdout={"ok":false,"error":{}}, stderr=Permission denied (publickey). -> PERMISSION_DENIED
+  const r2 = await createRegistry([sshServer()], createSshSubprocess(() => ({
+    exitCode: 255,
+    stdout: '{"ok":false,"error":{}}',
+    stderr: 'Permission denied (publickey).\n',
+  }))).serviceStatus('edge-1', signal)
+  assert.equal(r2.success, false)
+  assert.equal(r2.error.code, ErrorCodes.PERMISSION_DENIED)
+
+  // 3. SSH exitCode=127, stdout={"ok":false} -> CLI_NOT_FOUND
+  const r3 = await createRegistry([sshServer()], createSshSubprocess(() => ({
+    exitCode: 127,
+    stdout: '{"ok":false}',
+    stderr: 'bash: line 1: fast-https: command not found\n',
+  }))).serviceStatus('edge-1', signal)
+  assert.equal(r3.success, false)
+  assert.equal(r3.error.code, 'CLI_NOT_FOUND')
+
+  // 4. service status exitCode=0, stdout={"ok":true} -> must NOT succeed
+  const r4 = await createRegistry([sshServer()], createSshSubprocess(() => ({
+    exitCode: 0,
+    stdout: '{"ok":true}',
+    stderr: '',
+  }))).serviceStatus('edge-1', signal)
+  assert.equal(r4.success, false)
+  assert.equal(r4.error.code, ErrorCodes.INVALID_ARGUMENT)
+
+  // 5. service status receiving success response for another command -> must be rejected
+  for (const wrongPayload of [
+    { ok: true, command: 'config.validate', data: { valid: true } },
+    { ok: true, command: 'site.list', data: { status: 'running', sites: [] } },
+    { ok: true, data: { valid: true } },
+  ]) {
+    const r5 = await createRegistry([sshServer()], createSshSubprocess(() => ({
+      exitCode: 0,
+      stdout: JSON.stringify(wrongPayload),
+      stderr: '',
+    }))).serviceStatus('edge-1', signal)
+    assert.equal(r5.success, false, `must reject mismatched service status payload: ${JSON.stringify(wrongPayload)}`)
+    assert.equal(r5.error.code, ErrorCodes.INVALID_ARGUMENT)
   }
 })

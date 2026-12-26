@@ -6,6 +6,11 @@
  * stdout/stderr collection with `lossy` truncation flags, AbortSignal, and
  * bounded process/timer/listener cleanup).
  *
+ * Also records sanitized per-invocation execution metadata (`executionRecords`)
+ * so integration tests can verify process exit codes, truncation state, and
+ * parsed CLI contract metadata without re-running commands or storing raw
+ * stdout/stderr/SSH argv secrets.
+ *
  * Test-only helper: never included in the npm distribution payload.
  */
 
@@ -13,8 +18,9 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { constants as fsConstants } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { basename, delimiter, isAbsolute, join } from 'node:path'
 import { apply, Config } from '../index.js'
+import { parseCliEnvelope } from '../lib/cli/envelope.js'
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
 const DEFAULT_MAX_BYTES = 262144
@@ -45,6 +51,121 @@ async function isExecutableFile(candidate) {
   } catch {
     return false
   }
+}
+
+/**
+ * Pull shell-quoted remote CLI arguments out of an OpenSSH argv without
+ * exposing SSH transport flags, identity paths, or login destinations.
+ *
+ * @param {readonly string[]} argv
+ * @returns {string[]}
+ */
+export function extractRemoteArgv(argv) {
+  const sep = argv.indexOf('--')
+  if (sep < 0 || sep + 2 > argv.length) return []
+  return argv.slice(sep + 2).map((token) => (
+    token.startsWith("'") && token.endsWith("'")
+      ? token.slice(1, -1).replaceAll("'\\''", "'")
+      : token
+  ))
+}
+
+/**
+ * Produce a sanitized execution evidence record from one completed subprocess
+ * invocation. Never retains raw stdout, stderr, error messages, SSH argv,
+ * private key paths, or connection credentials.
+ *
+ * Reuses production `parseCliEnvelope` to align with the Fast-Https CLI JSON
+ * contract.
+ *
+ * @param {{
+ *   index: number,
+ *   transport: 'ssh' | 'local',
+ *   remoteArgv: readonly string[],
+ *   localExecutable?: string | null,
+ *   exitCode: number | null,
+ *   signal: string | null,
+ *   spawnError: boolean,
+ *   stdout: string,
+ *   stdoutTruncated: boolean,
+ *   stderrTruncated: boolean,
+ * }} input
+ */
+export function summarizeSubprocessExecution(input) {
+  const remoteArgv = Object.freeze([...(input.remoteArgv ?? [])])
+  const commandKey = remoteArgv.length >= 3 ? `${remoteArgv[1]} ${remoteArgv[2]}` : ''
+
+  let parsedJson = false
+  /** @type {string | null} */
+  let rawCommand = null
+  /** @type {boolean | null} */
+  let ok = null
+  let parseFailed = true
+  /** @type {boolean | null} */
+  let valid = null
+  /** @type {string | null} */
+  let errorCode = null
+
+  if (
+    !input.spawnError
+    && input.signal === null
+    && typeof input.exitCode === 'number'
+    && !input.stdoutTruncated
+  ) {
+    const text = String(input.stdout ?? '').trim()
+    if (text.length > 0) {
+      try {
+        const parsed = JSON.parse(text)
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedJson = true
+          if (typeof parsed.command === 'string' && parsed.command.length > 0) {
+            rawCommand = parsed.command
+          }
+        }
+      } catch {
+        parsedJson = false
+      }
+    }
+
+    if (parsedJson) {
+      const envelope = parseCliEnvelope(text, {
+        command: commandKey,
+        exitCode: input.exitCode,
+      })
+      parseFailed = envelope.parseFailed === true
+      if (!parseFailed) {
+        ok = envelope.ok
+        if (envelope.ok && envelope.data !== null && typeof envelope.data === 'object') {
+          const dataObj = /** @type {Record<string, unknown>} */ (envelope.data)
+          if (typeof dataObj.valid === 'boolean') {
+            valid = dataObj.valid
+          }
+        } else if (!envelope.ok && typeof envelope.error?.code === 'string') {
+          errorCode = envelope.error.code
+        }
+      }
+    }
+  }
+
+  return Object.freeze({
+    index: input.index,
+    transport: input.transport,
+    remoteArgv,
+    localExecutable: input.transport === 'local' ? (input.localExecutable ?? null) : null,
+    exitCode: typeof input.exitCode === 'number' ? input.exitCode : null,
+    signal: typeof input.signal === 'string' ? input.signal : null,
+    spawnError: Boolean(input.spawnError),
+    stdoutTruncated: Boolean(input.stdoutTruncated),
+    stderrTruncated: Boolean(input.stderrTruncated),
+    envelope: Object.freeze({
+      parsedJson,
+      parseFailed,
+      command: rawCommand,
+      ok,
+      valid,
+      errorCode,
+    }),
+  })
 }
 
 /**
@@ -114,7 +235,8 @@ export async function resolveRealExecutable(command, options = {}) {
 /**
  * Create a real `ctx.subprocess` adapter backed by `node:child_process.spawn`
  * with `shell: false`. Tracks active child processes so tests can guarantee
- * zero leaked processes, timers, or AbortSignal listeners.
+ * zero leaked processes, timers, or AbortSignal listeners, and records
+ * sanitized execution evidence (`executionRecords`).
  *
  * @param {{
  *   allowedBareCommands?: readonly string[],
@@ -128,12 +250,15 @@ export function createRealSubprocess(options = {}) {
   const resolveCalls = []
   /** @type {string[][]} */
   const spawnCalls = []
+  /** @type {ReturnType<typeof summarizeSubprocessExecution>[]} */
+  const executionRecords = []
   /** @type {Set<{ child: import('node:child_process').ChildProcess, done: Promise<unknown>, forceKill: () => void }>} */
   const active = new Set()
 
   return {
     resolveCalls,
     spawnCalls,
+    executionRecords,
     get activeCount() {
       return active.size
     },
@@ -152,7 +277,11 @@ export function createRealSubprocess(options = {}) {
       if (!Array.isArray(argv) || argv.length === 0 || typeof argv[0] !== 'string' || !isAbsolute(argv[0])) {
         throw new Error('spawn requires an argv array starting with an absolute executable path')
       }
+      const callIndex = spawnCalls.length
       spawnCalls.push([...argv])
+
+      const isSshInvocation = basename(argv[0]) === 'ssh' && argv.includes('--')
+      const remoteArgv = isSshInvocation ? extractRemoteArgv(argv) : [...argv]
 
       const maxStdout = typeof stdio?.stdout === 'object' && typeof stdio.stdout.maxBytes === 'number'
         ? Math.max(0, stdio.stdout.maxBytes)
@@ -273,10 +402,34 @@ export function createRealSubprocess(options = {}) {
       const done = new Promise((resolve, reject) => {
         child.once('error', (error) => {
           cleanupListeners()
+          executionRecords.push(summarizeSubprocessExecution({
+            index: callIndex,
+            transport: isSshInvocation ? 'ssh' : 'local',
+            remoteArgv,
+            localExecutable: isSshInvocation ? null : argv[0],
+            exitCode: null,
+            signal: null,
+            spawnError: true,
+            stdout: '',
+            stdoutTruncated: stdoutLossy,
+            stderrTruncated: stderrLossy,
+          }))
           reject(error)
         })
         child.once('close', (exitCode, termSignal) => {
           cleanupListeners()
+          executionRecords.push(summarizeSubprocessExecution({
+            index: callIndex,
+            transport: isSshInvocation ? 'ssh' : 'local',
+            remoteArgv,
+            localExecutable: isSshInvocation ? null : argv[0],
+            exitCode,
+            signal: termSignal,
+            spawnError: false,
+            stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+            stdoutTruncated: stdoutLossy,
+            stderrTruncated: stderrLossy,
+          }))
           resolve({ exitCode, signal: termSignal })
         })
       })

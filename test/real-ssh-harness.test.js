@@ -8,22 +8,28 @@
  */
 
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { inspect } from 'node:util'
 import {
   assertNoSshSensitiveLeak,
   buildRealSshServerEntry,
+  extractRemoteArgv,
   isRealSshEnabled,
   loadRealSshConfig,
   RealSshConfigError,
+  runRssh04ServiceStatus,
+  runRssh05ConfigTest,
+  runRssh07NoLeakAudit,
 } from './real-ssh-harness.js'
 import { sshArgv } from '../lib/ssh-target.js'
 import {
   createRealSubprocess,
   mountPluginForTest,
   resolveRealExecutable,
+  summarizeSubprocessExecution,
 } from './real-subprocess-helper.js'
 
 /**
@@ -549,5 +555,562 @@ test('HARNESS-11 test helpers and integration test files are excluded from npm p
     assert.equal(entry.startsWith('test'), false, `package.json files must not include test entry: ${entry}`)
     assert.equal(entry.includes('real-ssh'), false)
     assert.equal(entry.includes('real-subprocess'), false)
+  }
+})
+
+/**
+ * Create an offline synthetic subprocess that records execution evidence in the
+ * same shape as `createRealSubprocess`, for TDD verification of RSSH runners.
+ *
+ * @param {Awaited<ReturnType<typeof loadRealSshConfig>>} cfg
+ * @param {(ctx: { remoteArgv: string[], index: number }) => {
+ *   exitCode?: number | null,
+ *   signal?: string | null,
+ *   stdout?: string,
+ *   stderr?: string,
+ *   stdoutLossy?: boolean,
+ *   stderrLossy?: boolean,
+ * }} handler
+ */
+function createSyntheticSshEnv(cfg, handler) {
+  const resolveCalls = []
+  const spawnCalls = []
+  const executionRecords = []
+
+  const subprocess = {
+    resolveCalls,
+    spawnCalls,
+    executionRecords,
+    activeCount: 0,
+    async resolveExecutable(command) {
+      resolveCalls.push(command)
+      return `/usr/bin/${command}`
+    },
+    spawn({ argv }) {
+      const index = spawnCalls.length
+      spawnCalls.push([...argv])
+      const remoteArgv = extractRemoteArgv(argv)
+      const outcome = handler({ remoteArgv, index })
+      const exitCode = outcome.exitCode === undefined ? 0 : outcome.exitCode
+      const termSignal = outcome.signal ?? null
+      const stdout = outcome.stdout ?? ''
+      const stderr = outcome.stderr ?? ''
+      const stdoutLossy = Boolean(outcome.stdoutLossy)
+      const stderrLossy = Boolean(outcome.stderrLossy)
+
+      executionRecords.push(summarizeSubprocessExecution({
+        index,
+        transport: 'ssh',
+        remoteArgv,
+        exitCode,
+        signal: termSignal,
+        spawnError: false,
+        stdout,
+        stdoutTruncated: stdoutLossy,
+        stderrTruncated: stderrLossy,
+      }))
+
+      return {
+        done: Promise.resolve({ exitCode, signal: termSignal }),
+        terminate() {},
+        collected: {
+          stdout: { readFrom: () => ({ text: stdout, nextOffset: stdout.length, lossy: stdoutLossy }) },
+          stderr: { readFrom: () => ({ text: stderr, nextOffset: stderr.length, lossy: stderrLossy }) },
+        },
+      }
+    },
+    async cleanup() {},
+  }
+
+  const ctx = mountPluginForTest({
+    subprocess,
+    config: {
+      defaultServer: '',
+      commandTimeoutSecs: cfg.commandTimeoutSecs,
+      servers: [buildRealSshServerEntry(cfg)],
+    },
+  })
+
+  return {
+    cfg,
+    ctx,
+    subprocess,
+    signal: new AbortController().signal,
+    async close() {
+      ctx.teardown()
+    },
+  }
+}
+
+test('HARNESS-12 R02 rejects dot-dot prefixed names in ~/.ssh, same file / hardlink for key and known_hosts, and empty identity file', async () => {
+  const fx = await createFixtureEnv()
+  try {
+    // 1. Regular files inside ~/.ssh starting with ".." must still be rejected.
+    const dotDotKey = join(fx.fakePersonalSsh, '..id_ed25519')
+    await writeFile(dotDotKey, 'PLACEHOLDER-KEY\n', { mode: 0o600 })
+    await chmod(dotDotKey, 0o600)
+    await assert.rejects(
+      () => loadRealSshConfig({ ...fx.env, FAST_HTTPS_SSH_IDENTITY_FILE: dotDotKey }, { homeDir: fx.fakeHome }),
+      (error) => {
+        assert.ok(error instanceof RealSshConfigError)
+        assert.equal(error.code, 'PERSONAL_SSH_FORBIDDEN')
+        assert.equal(error.message.includes(dotDotKey), false)
+        return true
+      },
+    )
+
+    const dotDotKh = join(fx.fakePersonalSsh, '..known_hosts')
+    await writeFile(dotDotKh, '[127.0.0.1]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholder\n')
+    await assert.rejects(
+      () => loadRealSshConfig({ ...fx.env, FAST_HTTPS_SSH_KNOWN_HOSTS_FILE: dotDotKh }, { homeDir: fx.fakeHome }),
+      (error) => {
+        assert.ok(error instanceof RealSshConfigError)
+        assert.equal(error.code, 'PERSONAL_SSH_FORBIDDEN')
+        assert.equal(error.message.includes(dotDotKh), false)
+        return true
+      },
+    )
+
+    // Sibling directory like ~/.ssh-isolated remains allowed.
+    const siblingDir = join(fx.fakeHome, '.ssh-isolated')
+    await mkdir(siblingDir, { recursive: true })
+    const siblingKey = join(siblingDir, 'id_ed25519')
+    await writeFile(siblingKey, 'PLACEHOLDER-SIBLING\n', { mode: 0o600 })
+    await chmod(siblingKey, 0o600)
+    const siblingCfg = await loadRealSshConfig(
+      { ...fx.env, FAST_HTTPS_SSH_IDENTITY_FILE: siblingKey },
+      { homeDir: fx.fakeHome },
+    )
+    assert.equal(siblingCfg.ssh.privateKeyPath, siblingKey)
+
+    // 2. Identity file and known_hosts pointing to the same path must be rejected.
+    await assert.rejects(
+      () => loadRealSshConfig(
+        { ...fx.env, FAST_HTTPS_SSH_KNOWN_HOSTS_FILE: fx.keyFile },
+        { homeDir: fx.fakeHome },
+      ),
+      (error) => {
+        assert.ok(error instanceof RealSshConfigError)
+        assert.equal(error.code, 'SAME_IDENTITY_AND_KNOWN_HOSTS')
+        assert.equal(error.message.includes(fx.keyFile), false)
+        return true
+      },
+    )
+
+    // Hardlink to the same underlying file must also be rejected.
+    const hardlinkPath = join(fx.dir, 'hardlinked_known_hosts')
+    await link(fx.keyFile, hardlinkPath)
+    await assert.rejects(
+      () => loadRealSshConfig(
+        { ...fx.env, FAST_HTTPS_SSH_KNOWN_HOSTS_FILE: hardlinkPath },
+        { homeDir: fx.fakeHome },
+      ),
+      (error) => {
+        assert.ok(error instanceof RealSshConfigError)
+        assert.equal(error.code, 'SAME_IDENTITY_AND_KNOWN_HOSTS')
+        assert.equal(error.message.includes(hardlinkPath), false)
+        return true
+      },
+    )
+
+    // 3. Empty identity file (0 bytes) must be rejected.
+    const emptyKey = join(fx.dir, 'empty_key')
+    await writeFile(emptyKey, '', { mode: 0o600 })
+    await chmod(emptyKey, 0o600)
+    await assert.rejects(
+      () => loadRealSshConfig({ ...fx.env, FAST_HTTPS_SSH_IDENTITY_FILE: emptyKey }, { homeDir: fx.fakeHome }),
+      (error) => {
+        assert.ok(error instanceof RealSshConfigError)
+        assert.equal(error.code, 'EMPTY_IDENTITY_FILE')
+        assert.equal(error.message.includes(emptyKey), false)
+        return true
+      },
+    )
+  } finally {
+    await fx.cleanup()
+  }
+})
+
+test('HARNESS-13 R01 RSSH-05 requires real config.validate JSON evidence and official exit code, rejecting SSH/126/127/signal/truncated false positives', async () => {
+  const fx = await createFixtureEnv()
+  try {
+    const cfgPermDenied = await loadRealSshConfig(
+      { ...fx.env, FAST_HTTPS_SSH_EXPECT_CONFIG_TEST: 'error:PERMISSION_DENIED' },
+      { homeDir: fx.fakeHome },
+    )
+
+    // Scenario A: official config.validate JSON PERMISSION_DENIED with exit code 3 -> PASS (single invocation).
+    const envA = createSyntheticSshEnv(cfgPermDenied, () => ({
+      exitCode: 3,
+      stdout: JSON.stringify({
+        ok: false,
+        command: 'config.validate',
+        request_id: null,
+        error: { code: 'PERMISSION_DENIED', message: 'cannot read config file', details: [] },
+      }),
+    }))
+    try {
+      await runRssh05ConfigTest(envA)
+      assert.equal(envA.subprocess.spawnCalls.length, 1, 'must reuse single invocation evidence')
+    } finally {
+      await envA.close()
+    }
+
+    // Scenario B: SSH public key auth failure (exit 255, no valid CLI JSON) -> MUST FAIL.
+    const envB = createSyntheticSshEnv(cfgPermDenied, () => ({
+      exitCode: 255,
+      stdout: '',
+      stderr: 'Permission denied (publickey).\n',
+    }))
+    try {
+      await assert.rejects(() => runRssh05ConfigTest(envB))
+    } finally {
+      await envB.close()
+    }
+
+    // Scenario C: Remote CLI not executable (exit 126, no valid CLI JSON) -> MUST FAIL.
+    const envC = createSyntheticSshEnv(cfgPermDenied, () => ({
+      exitCode: 126,
+      stdout: '',
+      stderr: 'bash: /usr/bin/fast-https: Permission denied\n',
+    }))
+    try {
+      await assert.rejects(() => runRssh05ConfigTest(envC))
+    } finally {
+      await envC.close()
+    }
+
+    // Additional negative cases: 127, signal termination, truncated stdout, bad JSON, wrong command, mismatched exit code.
+    const negativeCases = [
+      {
+        name: 'remote CLI not found (127)',
+        outcome: { exitCode: 127, stdout: '', stderr: 'fast-https: command not found\n' },
+      },
+      {
+        name: 'terminated by signal',
+        outcome: {
+          exitCode: null,
+          signal: 'SIGTERM',
+          stdout: JSON.stringify({
+            ok: false,
+            command: 'config.validate',
+            error: { code: 'PERMISSION_DENIED', message: 'denied' },
+          }),
+        },
+      },
+      {
+        name: 'truncated stdout',
+        outcome: {
+          exitCode: 3,
+          stdoutLossy: true,
+          stdout: JSON.stringify({
+            ok: false,
+            command: 'config.validate',
+            error: { code: 'PERMISSION_DENIED', message: 'denied' },
+          }),
+        },
+      },
+      {
+        name: 'wrong command id',
+        outcome: {
+          exitCode: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            command: 'service.status',
+            error: { code: 'PERMISSION_DENIED', message: 'denied' },
+          }),
+        },
+      },
+      {
+        name: 'missing command id',
+        outcome: {
+          exitCode: 3,
+          stdout: JSON.stringify({
+            ok: false,
+            error: { code: 'PERMISSION_DENIED', message: 'denied' },
+          }),
+        },
+      },
+      {
+        name: 'exit code contradicts PERMISSION_DENIED (5 instead of 3)',
+        outcome: {
+          exitCode: 5,
+          stdout: JSON.stringify({
+            ok: false,
+            command: 'config.validate',
+            error: { code: 'PERMISSION_DENIED', message: 'denied' },
+          }),
+        },
+      },
+    ]
+
+    for (const item of negativeCases) {
+      const negEnv = createSyntheticSshEnv(cfgPermDenied, () => item.outcome)
+      try {
+        await assert.rejects(
+          () => runRssh05ConfigTest(negEnv),
+          `RSSH-05 must reject ${item.name}`,
+        )
+      } finally {
+        await negEnv.close()
+      }
+    }
+
+    // Official exit codes for CONFIG_INVALID (5) and NOT_FOUND (9) pass when matched and fail when contradicted.
+    for (const [code, goodExit, badExit] of [
+      ['CONFIG_INVALID', 5, 3],
+      ['NOT_FOUND', 9, 5],
+    ]) {
+      const cfgCode = await loadRealSshConfig(
+        { ...fx.env, FAST_HTTPS_SSH_EXPECT_CONFIG_TEST: `error:${code}` },
+        { homeDir: fx.fakeHome },
+      )
+      const okEnv = createSyntheticSshEnv(cfgCode, () => ({
+        exitCode: goodExit,
+        stdout: JSON.stringify({
+          ok: false,
+          command: 'config.validate',
+          request_id: null,
+          error: { code, message: 'expected business error', details: [] },
+        }),
+      }))
+      try {
+        await runRssh05ConfigTest(okEnv)
+      } finally {
+        await okEnv.close()
+      }
+
+      const badEnv = createSyntheticSshEnv(cfgCode, () => ({
+        exitCode: badExit,
+        stdout: JSON.stringify({
+          ok: false,
+          command: 'config.validate',
+          request_id: null,
+          error: { code, message: 'contradicted exit code', details: [] },
+        }),
+      }))
+      try {
+        await assert.rejects(() => runRssh05ConfigTest(badEnv))
+      } finally {
+        await badEnv.close()
+      }
+    }
+
+    // Valid config expectation: exit 0 + valid=true passes; missing command fails.
+    const cfgValid = await loadRealSshConfig(fx.env, { homeDir: fx.fakeHome })
+    const validEnv = createSyntheticSshEnv(cfgValid, () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        ok: true,
+        command: 'config.validate',
+        request_id: null,
+        data: { valid: true, file: '/etc/fast-https/fast-https.json', candidate: false },
+        warnings: [],
+      }),
+    }))
+    try {
+      await runRssh05ConfigTest(validEnv)
+    } finally {
+      await validEnv.close()
+    }
+
+    const validWrongCmdEnv = createSyntheticSshEnv(cfgValid, () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        ok: true,
+        data: { valid: true, file: '/etc/fast-https/fast-https.json', candidate: false },
+      }),
+    }))
+    try {
+      await assert.rejects(() => runRssh05ConfigTest(validWrongCmdEnv))
+    } finally {
+      await validWrongCmdEnv.close()
+    }
+  } finally {
+    await fx.cleanup()
+  }
+})
+
+test('HARNESS-14 R03 failure assertions never leak sensitive markers and RSSH-07 fails when SSH queries fail', async () => {
+  const fx = await createFixtureEnv()
+  try {
+    const cfg = await loadRealSshConfig(fx.env, { homeDir: fx.fakeHome })
+    const customMarker = 'SYNTH-SENSITIVE-MARKER-98421'
+
+    // 1. RSSH-04 with remote status containing identity path must fail without echoing the path in error or actual/expected.
+    const leakyPathEnv = createSyntheticSshEnv(cfg, () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        ok: true,
+        command: 'service.status',
+        request_id: null,
+        data: {
+          status: `leaked:${cfg.ssh.privateKeyPath}`,
+          observed_at: '2026-12-26T00:00:00Z',
+          source: 'pid_file+port_probe',
+          ports: [],
+        },
+        warnings: [],
+      }),
+    }))
+    try {
+      let caught
+      try {
+        await runRssh04ServiceStatus(leakyPathEnv)
+      } catch (error) {
+        caught = error
+      }
+      assert.ok(caught instanceof Error, 'RSSH-04 must fail when status contains sensitive path')
+      const reportText = `${caught.message}\n${inspect(caught)}`
+      assert.equal(reportText.includes(cfg.ssh.privateKeyPath), false, 'error report must not contain privateKeyPath')
+      assert.equal(reportText.includes('isolated_test_key_placeholder'), false, 'error report must not contain key basename')
+    } finally {
+      await leakyPathEnv.close()
+    }
+
+    // 2. RSSH-04 with unknown unexpected status containing custom marker must also not echo the raw status value.
+    const leakyCustomEnv = createSyntheticSshEnv(cfg, () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        ok: true,
+        command: 'service.status',
+        request_id: null,
+        data: {
+          status: customMarker,
+          observed_at: '2026-12-26T00:00:00Z',
+          source: 'pid_file+port_probe',
+          ports: [],
+        },
+        warnings: [],
+      }),
+    }))
+    try {
+      let caught
+      try {
+        await runRssh04ServiceStatus(leakyCustomEnv)
+      } catch (error) {
+        caught = error
+      }
+      assert.ok(caught instanceof Error, 'RSSH-04 must fail on invalid status')
+      const reportText = `${caught.message}\n${inspect(caught)}`
+      assert.equal(reportText.includes(customMarker), false, 'failure assertion must never echo raw remote status')
+    } finally {
+      await leakyCustomEnv.close()
+    }
+
+    // 3. RSSH-07 must FAIL when all SSH queries fail with CONNECTION_FAILED.
+    const allFailedEnv = createSyntheticSshEnv(cfg, () => ({
+      exitCode: 255,
+      stdout: '',
+      stderr: 'ssh: connect to host 127.0.0.1 port 2222: Connection refused\n',
+    }))
+    try {
+      await assert.rejects(
+        () => runRssh07NoLeakAudit(allFailedEnv),
+        'RSSH-07 must fail when SSH queries fail',
+      )
+    } finally {
+      await allFailedEnv.close()
+    }
+
+    // 4. RSSH-07 passes when all 5 tool actions succeed and meet contract + non-leak assertions.
+    const fullSuccessEnv = createSyntheticSshEnv(cfg, ({ remoteArgv }) => {
+      const cmd = remoteArgv.slice(1, 3).join(' ')
+      if (cmd === 'service version') {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            command: 'service.version',
+            request_id: null,
+            data: { cli_version: 'V1.7.1', server_version: null },
+            warnings: ['server_version unavailable: runtime snapshot unreachable'],
+          }),
+        }
+      }
+      if (cmd === 'config path') {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            config: '/etc/fast-https/fast-https.json',
+            cert: '/etc/fast-https/cert',
+            log: '/var/log/fast-https',
+            pid: '/run/fast-https/fast-https.pid',
+            root_crt: '/usr/share/fast-https/httpdoc/root/root.crt',
+            state: '/var/lib/fast-https',
+          }),
+        }
+      }
+      if (cmd === 'service status') {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            command: 'service.status',
+            request_id: null,
+            data: {
+              status: 'stopped',
+              observed_at: '2026-12-26T00:00:00Z',
+              source: 'pid_file+port_probe',
+              ports: [{ port: 80, reachable: false }],
+            },
+            warnings: [],
+          }),
+        }
+      }
+      if (cmd === 'config validate') {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            ok: true,
+            command: 'config.validate',
+            request_id: null,
+            data: { valid: true, file: '/etc/fast-https/fast-https.json', candidate: false },
+            warnings: [],
+          }),
+        }
+      }
+      return { exitCode: 1, stdout: '' }
+    })
+    try {
+      await runRssh07NoLeakAudit(fullSuccessEnv)
+      assert.equal(fullSuccessEnv.subprocess.spawnCalls.length, 5)
+      assert.equal(fullSuccessEnv.subprocess.executionRecords.length, 5)
+    } finally {
+      await fullSuccessEnv.close()
+    }
+
+    // 5. Execution evidence records from createRealSubprocess never retain raw stdout/stderr or SSH secrets.
+    const realSub = createRealSubprocess()
+    try {
+      const secretStdout = ['RAW', 'STDOUT', 'SECRET', 'TOKEN', '77123'].join('-')
+      const secretStderr = ['RAW', 'STDERR', 'SECRET', 'TOKEN', '88456'].join('-')
+      const handle = realSub.spawn({
+        argv: [
+          process.execPath,
+          '-e',
+          'process.stdout.write(["RAW","STDOUT","SECRET","TOKEN","77123"].join("-"));'
+            + 'process.stderr.write(["RAW","STDERR","SECRET","TOKEN","88456"].join("-"));',
+        ],
+        cwd: process.cwd(),
+        stdio: { stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } },
+        signal: new AbortController().signal,
+      })
+      await handle.done
+      assert.equal(realSub.executionRecords.length, 1)
+      const recordText = JSON.stringify(realSub.executionRecords[0])
+      assert.equal(recordText.includes(secretStdout), false, 'execution record must not store raw stdout')
+      assert.equal(recordText.includes(secretStderr), false, 'execution record must not store raw stderr')
+
+      // Summarized SSH record must not retain SSH identity path, known_hosts, or login destination.
+      const sshRecText = JSON.stringify(fullSuccessEnv.subprocess.executionRecords)
+      assert.equal(sshRecText.includes(cfg.ssh.privateKeyPath), false, 'SSH execution record must not contain privateKeyPath')
+      assert.equal(sshRecText.includes(cfg.ssh.knownHostsFile), false, 'SSH execution record must not contain knownHostsFile')
+      assert.equal(sshRecText.includes(`${cfg.ssh.user}@${cfg.ssh.host}`), false, 'SSH execution record must not contain user@host')
+    } finally {
+      await realSub.cleanup()
+    }
+  } finally {
+    await fx.cleanup()
   }
 })

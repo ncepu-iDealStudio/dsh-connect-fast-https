@@ -1,31 +1,36 @@
 /**
- * Isolated real SSH integration test harness configuration, validation, and
- * leak-assertion helpers.
+ * Isolated real SSH integration test harness configuration, validation,
+ * sanitized assertion helpers, and reusable RSSH-01..07 verification runners.
  *
  * Security invariants enforced before any SSH process may start:
  * - Explicitly gated behind `FAST_HTTPS_REAL_SSH=1`.
  * - Loopback target (`127.0.0.1`) only — never connects to arbitrary remote or
  *   production hosts.
- * - Explicit non-root user, explicit integer port, dedicated absolute identity
- *   file (regular file, owner-only permissions 0400/0600, never read into
- *   memory), and dedicated absolute non-empty `known_hosts` file.
- * - Rejects paths under the user's personal `~/.ssh` directory.
+ * - Explicit non-root user, explicit integer port, distinct non-empty regular
+ *   absolute identity file (owner-only permissions 0400/0600, never read into
+ *   memory) and distinct non-empty regular absolute `known_hosts` file.
+ * - Rejects paths under the user's personal `~/.ssh` directory using full path
+ *   segment matching on both normalized and realpath-resolved paths.
  * - Rejects forbidden override variables (custom ssh binary/command, extra
  *   args, host-key bypass flags, plaintext passwords, inline private keys).
  * - Delegates core SSH validation to production `validateSshConfig` and
  *   `sshArgv` so rules stay single-sourced.
- * - Error messages never echo secret values, key paths, or connection details.
+ * - Failure assertions never expose raw remote fields, error messages, SSH
+ *   argv, private key / known_hosts paths, usernames, or raw stdout/stderr.
  *
  * Test-only helper: never included in the npm distribution payload.
  */
 
 import assert from 'node:assert/strict'
 import { constants as fsConstants } from 'node:fs'
-import { access, lstat, realpath } from 'node:fs/promises'
+import { access, lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { buildCliArgv } from '../lib/cli/argv.js'
 import { sshArgv, validateSshConfig } from '../lib/ssh-target.js'
+import { extractRemoteArgv } from './real-subprocess-helper.js'
+
+export { extractRemoteArgv }
 
 export const REAL_SSH_SKIP_REASON =
   'Set FAST_HTTPS_REAL_SSH=1 with isolated loopback Docker SSH test env vars to run real SSH integration tests'
@@ -38,11 +43,17 @@ export const DEFAULT_SSH_SERVER_ID = 'ssh-lab'
 export const DEFAULT_LOCAL_SERVER_ID = 'local-lab'
 
 export const OFFICIAL_SERVICE_STATUSES = Object.freeze(['running', 'stopped', 'degraded', 'unknown'])
-export const ALLOWED_CONFIG_TEST_ERROR_CODES = Object.freeze([
-  'CONFIG_INVALID',
-  'PERMISSION_DENIED',
-  'NOT_FOUND',
-])
+
+/**
+ * Official Fast-Https v1.7.1 exit codes from `cmd/internal/cli/errors.go`.
+ */
+export const OFFICIAL_CONFIG_TEST_EXIT_CODES = Object.freeze({
+  PERMISSION_DENIED: 3,
+  CONFIG_INVALID: 5,
+  NOT_FOUND: 9,
+})
+
+export const ALLOWED_CONFIG_TEST_ERROR_CODES = Object.freeze(Object.keys(OFFICIAL_CONFIG_TEST_EXIT_CODES))
 
 const FORBIDDEN_OVERRIDE_ENV_VARS = Object.freeze([
   'FAST_HTTPS_SSH_COMMAND',
@@ -74,6 +85,26 @@ export class RealSshConfigError extends Error {
 }
 
 /**
+ * Boolean assertion that throws a fixed safe message with boolean
+ * `actual: false, expected: true` so Node's `AssertionError` formatting never
+ * leaks raw remote values, objects, error messages, paths, or SSH argv.
+ *
+ * @param {unknown} condition
+ * @param {string} message
+ */
+export function safeAssert(condition, message) {
+  if (!condition) {
+    throw new assert.AssertionError({
+      message,
+      actual: false,
+      expected: true,
+      operator: '===',
+      stackStartFn: safeAssert,
+    })
+  }
+}
+
+/**
  * Determine whether real SSH integration tests are explicitly enabled.
  * Only exact `"1"` enables execution; all other values remain gated off.
  *
@@ -85,7 +116,9 @@ export function isRealSshEnabled(env = process.env) {
 }
 
 /**
- * Check whether `targetPath` is inside or equal to `restrictedDir`.
+ * Check whether `targetPath` is inside or equal to `restrictedDir` using full
+ * path-segment comparison (never fooled by filenames starting with `..` such
+ * as `~/.ssh/..id_ed25519`).
  *
  * @param {string} targetPath
  * @param {string} restrictedDir
@@ -93,7 +126,21 @@ export function isRealSshEnabled(env = process.env) {
  */
 function isPathInsideDir(targetPath, restrictedDir) {
   const rel = relative(resolve(restrictedDir), resolve(targetPath))
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  if (rel === '') return true
+  if (isAbsolute(rel)) return false
+  const firstSegment = rel.split(/[\\/]/)[0]
+  return firstSegment !== '..'
+}
+
+/**
+ * Check `targetPath` against every candidate representation of `~/.ssh`.
+ *
+ * @param {string} targetPath
+ * @param {readonly string[]} restrictedDirs
+ * @returns {boolean}
+ */
+function isInRestrictedDirs(targetPath, restrictedDirs) {
+  return restrictedDirs.some((dir) => isPathInsideDir(targetPath, dir))
 }
 
 /**
@@ -120,15 +167,16 @@ function parseStrictIntEnv(raw, name, min, max) {
 }
 
 /**
- * Validate a required absolute path env var and verify it does not target the
- * user's personal `~/.ssh` directory. Never echoes the path in errors.
+ * Validate a required absolute regular file path and verify neither its
+ * normalized path nor its realpath targets `~/.ssh`. Never reads file contents
+ * and never echoes paths in error messages.
  *
  * @param {string | undefined} raw
  * @param {string} name
- * @param {string} personalSshDir
- * @returns {Promise<{ path: string, stats: import('node:fs').Stats }>}
+ * @param {readonly string[]} restrictedDirs
+ * @returns {Promise<{ path: string, resolvedPath: string, realPath: string, stats: import('node:fs').Stats }>}
  */
-async function validateDedicatedRegularFile(raw, name, personalSshDir) {
+async function validateDedicatedRegularFile(raw, name, restrictedDirs) {
   if (typeof raw !== 'string' || raw.length === 0) {
     throw new RealSshConfigError('MISSING_REQUIRED', `${name} is required when FAST_HTTPS_REAL_SSH=1`)
   }
@@ -138,7 +186,9 @@ async function validateDedicatedRegularFile(raw, name, personalSshDir) {
   if (!isAbsolute(raw)) {
     throw new RealSshConfigError('PATH_NOT_ABSOLUTE', `${name} must be an explicit absolute file path`)
   }
-  if (isPathInsideDir(raw, personalSshDir)) {
+
+  const normalized = resolve(raw)
+  if (isInRestrictedDirs(normalized, restrictedDirs)) {
     throw new RealSshConfigError('PERSONAL_SSH_FORBIDDEN', `${name} must not point to files under personal ~/.ssh`)
   }
 
@@ -165,7 +215,7 @@ async function validateDedicatedRegularFile(raw, name, personalSshDir) {
   } catch {
     throw new RealSshConfigError('FILE_UNREADABLE', `${name} could not be resolved`)
   }
-  if (isPathInsideDir(resolvedReal, personalSshDir)) {
+  if (isInRestrictedDirs(resolvedReal, restrictedDirs)) {
     throw new RealSshConfigError('PERSONAL_SSH_FORBIDDEN', `${name} must not resolve to personal ~/.ssh`)
   }
 
@@ -175,7 +225,7 @@ async function validateDedicatedRegularFile(raw, name, personalSshDir) {
     throw new RealSshConfigError('FILE_NOT_READABLE', `${name} is not readable by the current test user`)
   }
 
-  return { path: raw, stats: lstats }
+  return { path: raw, resolvedPath: normalized, realPath: resolvedReal, stats: lstats }
 }
 
 /**
@@ -267,8 +317,6 @@ export async function loadRealSshConfig(env = process.env, options = {}) {
     throw new RealSshConfigError('NOT_ENABLED', 'Real SSH integration tests are disabled; set FAST_HTTPS_REAL_SSH=1 to enable')
   }
 
-  // Reject any attempt to inject custom SSH commands, extra args, passwords,
-  // inline private keys, or host-key verification bypasses via environment.
   for (const forbidden of FORBIDDEN_OVERRIDE_ENV_VARS) {
     if (typeof env[forbidden] === 'string' && env[forbidden].length > 0) {
       throw new RealSshConfigError(
@@ -278,7 +326,16 @@ export async function loadRealSshConfig(env = process.env, options = {}) {
     }
   }
 
-  const personalSshDir = join(options.homeDir ?? homedir(), '.ssh')
+  const personalSshDir = resolve(join(options.homeDir ?? homedir(), '.ssh'))
+  const restrictedDirs = [personalSshDir]
+  try {
+    const resolvedPersonalSshDir = await realpath(personalSshDir)
+    if (resolvedPersonalSshDir !== personalSshDir) {
+      restrictedDirs.push(resolvedPersonalSshDir)
+    }
+  } catch {
+    // Personal ~/.ssh does not exist or is unreadable; normalized path still enforced.
+  }
 
   const host = env.FAST_HTTPS_SSH_HOST
   if (typeof host !== 'string' || host.length === 0) {
@@ -367,11 +424,11 @@ export async function loadRealSshConfig(env = process.env, options = {}) {
     )
   }
 
-  // Validate dedicated identity file metadata (never read file contents).
+  // Validate dedicated identity file metadata (non-empty regular file, 0400/0600, never read contents).
   const identity = await validateDedicatedRegularFile(
     validatedSsh.privateKeyPath,
     'FAST_HTTPS_SSH_IDENTITY_FILE',
-    personalSshDir,
+    restrictedDirs,
   )
   const modeBits = identity.stats.mode & 0o777
   const ownerReadable = (modeBits & 0o400) !== 0
@@ -382,17 +439,34 @@ export async function loadRealSshConfig(env = process.env, options = {}) {
       'FAST_HTTPS_SSH_IDENTITY_FILE permissions must be restricted to owner read/write or read-only (0600 or 0400)',
     )
   }
+  if (identity.stats.size === 0) {
+    throw new RealSshConfigError(
+      'EMPTY_IDENTITY_FILE',
+      'FAST_HTTPS_SSH_IDENTITY_FILE must be a non-empty regular file',
+    )
+  }
 
   // Validate dedicated known_hosts file metadata (must exist, non-empty, regular file).
   const knownHosts = await validateDedicatedRegularFile(
     validatedSsh.knownHostsFile,
     'FAST_HTTPS_SSH_KNOWN_HOSTS_FILE',
-    personalSshDir,
+    restrictedDirs,
   )
   if (knownHosts.stats.size === 0) {
     throw new RealSshConfigError(
       'EMPTY_KNOWN_HOSTS',
       'FAST_HTTPS_SSH_KNOWN_HOSTS_FILE must contain at least one pre-verified host key entry',
+    )
+  }
+
+  // Identity file and known_hosts must never point to the same path or underlying file.
+  const sameUnderlyingFile = identity.resolvedPath === knownHosts.resolvedPath
+    || identity.realPath === knownHosts.realPath
+    || (identity.stats.dev === knownHosts.stats.dev && identity.stats.ino === knownHosts.stats.ino)
+  if (sameUnderlyingFile) {
+    throw new RealSshConfigError(
+      'SAME_IDENTITY_AND_KNOWN_HOSTS',
+      'FAST_HTTPS_SSH_IDENTITY_FILE and FAST_HTTPS_SSH_KNOWN_HOSTS_FILE must refer to distinct files',
     )
   }
 
@@ -482,7 +556,7 @@ export function buildPairedLocalServerEntry(cfg, overrides = {}) {
  * leak SSH identity files, known_hosts paths, connection strings, OpenSSH
  * flags, private key headers, or raw SSH stderr diagnostics.
  *
- * Assertion messages avoid echoing the secret values themselves.
+ * Uses `safeAssert` so failure reports never include raw payloads or secrets.
  *
  * @param {unknown} payload
  * @param {{
@@ -516,7 +590,7 @@ export function assertNoSshSensitiveLeak(payload, cfg, contextLabel = 'model-vis
 
   for (const [label, needle] of forbiddenExact) {
     if (needle && serialized.includes(needle)) {
-      assert.fail(`${contextLabel} leaked sensitive SSH detail (${label})`)
+      safeAssert(false, `${contextLabel} leaked sensitive SSH detail (${label})`)
     }
   }
 
@@ -529,7 +603,427 @@ export function assertNoSshSensitiveLeak(payload, cfg, contextLabel = 'model-vis
 
   for (const [label, pattern] of forbiddenPatterns) {
     if (pattern.test(serialized)) {
-      assert.fail(`${contextLabel} leaked sensitive SSH detail (${label})`)
+      safeAssert(false, `${contextLabel} leaked sensitive SSH detail (${label})`)
     }
+  }
+}
+
+/**
+ * Compare two string arrays for exact equality without exposing contents on failure.
+ *
+ * @param {readonly string[] | undefined} actual
+ * @param {readonly string[]} expected
+ * @returns {boolean}
+ */
+function stringListEquals(actual, expected) {
+  return Array.isArray(actual)
+    && actual.length === expected.length
+    && actual.every((item, index) => item === expected[index])
+}
+
+/**
+ * Safely extract and security-check `output.render` text before any business assertions.
+ *
+ * @param {object} tool
+ * @param {Record<string, unknown>} args
+ * @param {Record<string, unknown>} result
+ * @param {Awaited<ReturnType<typeof loadRealSshConfig>>} cfg
+ * @param {string} label
+ * @returns {string}
+ */
+function renderAndCheckNoLeak(tool, args, result, cfg, label) {
+  assertNoSshSensitiveLeak(result, cfg, `${label} result`)
+  const rendered = tool.output.render(args, result)
+  safeAssert(
+    Array.isArray(rendered) && rendered.length > 0 && typeof rendered[0]?.text === 'string',
+    `${label} output.render must return a non-empty text block`,
+  )
+  const renderedText = rendered[0].text
+  assertNoSshSensitiveLeak(renderedText, cfg, `${label} render`)
+  return renderedText
+}
+
+/**
+ * Assert `server_version` semantics using sanitized boolean assertions only.
+ *
+ * @param {unknown} serverVersion
+ * @param {Awaited<ReturnType<typeof loadRealSshConfig>>['expectations']['serverVersion']} expectation
+ * @param {string} label
+ */
+function assertServerVersionExpectationSafe(serverVersion, expectation, label) {
+  safeAssert(
+    serverVersion === null || (typeof serverVersion === 'string' && serverVersion.length > 0),
+    `${label} server_version must be either null or a non-empty string`,
+  )
+  if (expectation.kind === 'null') {
+    safeAssert(serverVersion === null, `${label} expected server_version to be null`)
+  } else if (expectation.kind === 'present') {
+    safeAssert(typeof serverVersion === 'string' && serverVersion.length > 0, `${label} expected server_version to be present`)
+  } else if (expectation.kind === 'exact') {
+    safeAssert(serverVersion === expectation.value, `${label} server_version did not match configured expectation`)
+  }
+}
+
+/**
+ * Verify a normal SSH CLI subprocess record (clean exit 0, no signal, no
+ * truncation, valid non-failed envelope, matching remote command argv).
+ *
+ * @param {ReturnType<import('./real-subprocess-helper.js').summarizeSubprocessExecution> | undefined} record
+ * @param {readonly string[]} expectedRemoteArgv
+ * @param {string | null} expectedCommandId
+ * @param {string} label
+ */
+function assertNormalSshSuccessRecord(record, expectedRemoteArgv, expectedCommandId, label) {
+  safeAssert(record !== undefined, `${label} is missing subprocess execution evidence`)
+  safeAssert(record.transport === 'ssh', `${label} execution evidence was not recorded over SSH transport`)
+  safeAssert(
+    stringListEquals(record.remoteArgv, expectedRemoteArgv),
+    `${label} executed an unexpected remote CLI command`,
+  )
+  safeAssert(
+    record.spawnError === false && record.signal === null && record.exitCode === 0,
+    `${label} SSH subprocess did not exit cleanly with code 0`,
+  )
+  safeAssert(record.stdoutTruncated === false, `${label} stdout was truncated`)
+  safeAssert(
+    record.envelope.parsedJson === true && record.envelope.parseFailed === false && record.envelope.ok === true,
+    `${label} stdout did not contain a valid successful Fast-Https JSON response`,
+  )
+  if (expectedCommandId !== null) {
+    safeAssert(
+      record.envelope.command === expectedCommandId,
+      `${label} JSON response command identifier did not match ${expectedCommandId}`,
+    )
+  }
+}
+
+/**
+ * RSSH-01 verification runner: authorized server list exposes only public
+ * fields and triggers zero SSH/subprocess/filesystem/credential activity.
+ */
+export async function runRssh01ServerList(env) {
+  const registeredKeys = [...env.ctx.registered.keys()].sort()
+  const expectedTools = [
+    'fast_https_cert',
+    'fast_https_config',
+    'fast_https_runtime',
+    'fast_https_server',
+    'fast_https_service',
+    'fast_https_site',
+  ]
+  safeAssert(stringListEquals(registeredKeys, expectedTools), 'RSSH-01 registered tool set must match Phase 1 read-only whitelist')
+  for (const forbidden of ['fast_https_files', 'fast_https_logs', 'fast_https_lifecycle']) {
+    safeAssert(!env.ctx.registered.has(forbidden), `RSSH-01 forbidden tool ${forbidden} must not be registered`)
+  }
+
+  const serverTool = env.ctx.registered.get('fast_https_server')
+  const beforeResolve = env.subprocess.resolveCalls.length
+  const beforeSpawn = env.subprocess.spawnCalls.length
+  const beforeRecords = env.subprocess.executionRecords.length
+
+  const listed = await serverTool.execute({ action: 'list' }, { signal: env.signal })
+  renderAndCheckNoLeak(serverTool, { action: 'list' }, listed, env.cfg, 'RSSH-01 server.list')
+
+  safeAssert(listed.success === true, 'RSSH-01 server list must succeed')
+  safeAssert(listed.server_id === '', 'RSSH-01 server list must have empty server_id')
+  safeAssert(Array.isArray(listed.data?.servers) && listed.data.servers.length === 1, 'RSSH-01 server list must return only authorized target')
+
+  const entry = listed.data.servers[0]
+  safeAssert(
+    stringListEquals(Object.keys(entry).sort(), ['id', 'label', 'mode', 'operations']),
+    'RSSH-01 server list entry must expose only public fields',
+  )
+  safeAssert(entry.id === env.cfg.serverId, 'RSSH-01 server list entry id mismatch')
+  safeAssert(entry.mode === 'ssh', 'RSSH-01 server list entry mode must be ssh')
+  safeAssert(entry.operations === 'read-only', 'RSSH-01 server list entry operations must be read-only')
+
+  safeAssert(env.subprocess.resolveCalls.length === beforeResolve, 'RSSH-01 server list must not resolve executables')
+  safeAssert(env.subprocess.spawnCalls.length === beforeSpawn, 'RSSH-01 server list must not spawn subprocesses')
+  safeAssert(env.subprocess.executionRecords.length === beforeRecords, 'RSSH-01 server list must record zero executions')
+  safeAssert(env.ctx.fsRequests === 0 && env.ctx.credentialRequests === 0, 'RSSH-01 server list must not access fs or credentials')
+}
+
+/**
+ * RSSH-02 verification runner: server probe separates cli_version and server_version.
+ */
+export async function runRssh02Probe(env, label = 'RSSH-02 server.probe') {
+  const serverTool = env.ctx.registered.get('fast_https_server')
+  const startIndex = env.subprocess.executionRecords.length
+  const args = { action: 'probe', server: env.cfg.serverId }
+
+  const probed = await serverTool.execute(args, { signal: env.signal })
+  const renderedText = renderAndCheckNoLeak(serverTool, args, probed, env.cfg, label)
+
+  const records = env.subprocess.executionRecords.slice(startIndex)
+  safeAssert(records.length === 1, `${label} must produce exactly one SSH execution record`)
+  assertNormalSshSuccessRecord(
+    records[0],
+    [env.cfg.cliPath, 'service', 'version', '--json'],
+    'service.version',
+    label,
+  )
+
+  safeAssert(probed.success === true, `${label} must succeed`)
+  safeAssert(probed.server_id === env.cfg.serverId, `${label} returned unexpected server_id`)
+  safeAssert(probed.untrusted === true, `${label} must carry untrusted=true`)
+  safeAssert(typeof probed.data?.cli_version === 'string' && probed.data.cli_version.length > 0, `${label} must return non-empty cli_version`)
+  if (env.cfg.expectations.cliVersion) {
+    safeAssert(probed.data.cli_version === env.cfg.expectations.cliVersion, `${label} cli_version did not match configured expectation`)
+  }
+  assertServerVersionExpectationSafe(probed.data?.server_version, env.cfg.expectations.serverVersion, label)
+  safeAssert(renderedText.includes('[untrusted data]'), `${label} render must include [untrusted data] marker`)
+  safeAssert(renderedText.includes(`server: ${env.cfg.serverId}`), `${label} render must include target server id`)
+}
+
+/**
+ * RSSH-03 verification runner: server info verifies config path contract without bypassing CLI.
+ */
+export async function runRssh03Info(env, label = 'RSSH-03 server.info') {
+  const serverTool = env.ctx.registered.get('fast_https_server')
+  const startIndex = env.subprocess.executionRecords.length
+  const args = { action: 'info', server: env.cfg.serverId }
+
+  const info = await serverTool.execute(args, { signal: env.signal })
+  const renderedText = renderAndCheckNoLeak(serverTool, args, info, env.cfg, label)
+
+  safeAssert(env.ctx.fsRequests === 0 && env.ctx.credentialRequests === 0, `${label} must not access fs or credentials`)
+
+  const records = env.subprocess.executionRecords.slice(startIndex)
+  safeAssert(records.length === 2, `${label} must execute exactly two whitelisted SSH CLI commands`)
+  assertNormalSshSuccessRecord(
+    records[0],
+    [env.cfg.cliPath, 'service', 'version', '--json'],
+    'service.version',
+    `${label} (version)`,
+  )
+  assertNormalSshSuccessRecord(
+    records[1],
+    [env.cfg.cliPath, 'config', 'path', '--json'],
+    null,
+    `${label} (config path)`,
+  )
+
+  safeAssert(info.success === true, `${label} must succeed`)
+  safeAssert(info.server_id === env.cfg.serverId, `${label} returned unexpected server_id`)
+  safeAssert(info.untrusted === true, `${label} must carry untrusted=true`)
+  for (const key of ['config', 'cert', 'log', 'pid']) {
+    safeAssert(
+      typeof info.data?.[key] === 'string' && isAbsolute(info.data[key]),
+      `${label} must return an absolute path for ${key}`,
+    )
+  }
+  safeAssert(info.data?.cli_path === env.cfg.cliPath, `${label} cli_path must match configured cliPath`)
+  safeAssert(typeof info.data?.cli_version === 'string' && info.data.cli_version.length > 0, `${label} must return non-empty cli_version`)
+  if (env.cfg.expectations.cliVersion) {
+    safeAssert(info.data.cli_version === env.cfg.expectations.cliVersion, `${label} cli_version did not match configured expectation`)
+  }
+  assertServerVersionExpectationSafe(info.data?.server_version, env.cfg.expectations.serverVersion, label)
+  safeAssert(renderedText.includes('[untrusted data]'), `${label} render must include [untrusted data] marker`)
+  safeAssert(renderedText.includes(`server: ${env.cfg.serverId}`), `${label} render must include target server id`)
+}
+
+/**
+ * RSSH-04 verification runner: service status distinguishes query success from
+ * runtime service state and checks for sensitive leaks before business assertions.
+ */
+export async function runRssh04ServiceStatus(env, label = 'RSSH-04 service.status') {
+  const serviceTool = env.ctx.registered.get('fast_https_service')
+  const startIndex = env.subprocess.executionRecords.length
+  const args = { action: 'status', server: env.cfg.serverId }
+
+  const status = await serviceTool.execute(args, { signal: env.signal })
+  const renderedText = renderAndCheckNoLeak(serviceTool, args, status, env.cfg, label)
+
+  const records = env.subprocess.executionRecords.slice(startIndex)
+  safeAssert(records.length === 1, `${label} must produce exactly one SSH execution record`)
+  assertNormalSshSuccessRecord(
+    records[0],
+    [env.cfg.cliPath, 'service', 'status', '--json'],
+    'service.status',
+    label,
+  )
+
+  safeAssert(status.success === true, `${label} query must succeed`)
+  safeAssert(status.server_id === env.cfg.serverId, `${label} returned unexpected server_id`)
+  safeAssert(status.untrusted === true, `${label} must carry untrusted=true`)
+  safeAssert(
+    typeof status.data?.status === 'string' && env.cfg.expectations.serviceStatuses.includes(status.data.status),
+    `${label} returned an unexpected service status outside configured expectations`,
+  )
+  safeAssert(typeof status.data?.observed_at === 'string' && status.data.observed_at.length > 0, `${label} must return observed_at`)
+  safeAssert(typeof status.data?.source === 'string' && status.data.source.length > 0, `${label} must return source`)
+  safeAssert(Array.isArray(status.data?.ports), `${label} must return ports array`)
+  for (const entry of status.data.ports) {
+    safeAssert(
+      typeof entry?.port === 'number' && typeof entry?.reachable === 'boolean',
+      `${label} ports entry must contain numeric port and boolean reachable`,
+    )
+  }
+  safeAssert(renderedText.includes('[untrusted data]'), `${label} render must include [untrusted data] marker`)
+  safeAssert(renderedText.includes(`server: ${env.cfg.serverId}`), `${label} render must include target server id`)
+}
+
+/**
+ * RSSH-05 verification runner: config test validates both plugin output and
+ * raw subprocess execution evidence (single invocation, clean exit, non-truncated
+ * valid JSON envelope, exact `config.validate` command id, official exit code).
+ */
+export async function runRssh05ConfigTest(env, label = 'RSSH-05 config.test') {
+  const configTool = env.ctx.registered.get('fast_https_config')
+  const startIndex = env.subprocess.executionRecords.length
+  const args = { action: 'test', server: env.cfg.serverId }
+
+  const result = await configTool.execute(args, { signal: env.signal })
+  const renderedText = renderAndCheckNoLeak(configTool, args, result, env.cfg, label)
+
+  // Validate single-invocation subprocess execution evidence (never re-runs CLI).
+  const records = env.subprocess.executionRecords.slice(startIndex)
+  safeAssert(records.length === 1, `${label} must produce exactly one SSH execution record`)
+  const record = records[0]
+  safeAssert(record.transport === 'ssh', `${label} execution evidence must come from SSH transport`)
+  safeAssert(
+    stringListEquals(record.remoteArgv, [env.cfg.cliPath, 'config', 'validate', '--json']),
+    `${label} must execute remote "config validate --json"`,
+  )
+  safeAssert(
+    record.spawnError === false && record.signal === null && typeof record.exitCode === 'number',
+    `${label} subprocess must terminate normally without spawn error or termination signal`,
+  )
+  safeAssert(record.stdoutTruncated === false, `${label} stdout must not be truncated`)
+  safeAssert(
+    record.envelope.parsedJson === true && record.envelope.parseFailed === false,
+    `${label} stdout must contain a valid, complete Fast-Https JSON business envelope`,
+  )
+  safeAssert(
+    record.envelope.command === 'config.validate',
+    `${label} JSON response command must be "config.validate"`,
+  )
+
+  safeAssert(result.server_id === env.cfg.serverId, `${label} returned unexpected server_id`)
+  safeAssert(result.untrusted === true, `${label} must carry untrusted=true`)
+
+  const expected = env.cfg.expectations.configTest
+  if (expected.kind === 'valid') {
+    safeAssert(record.exitCode === 0, `${label} expected exit code 0 for valid config`)
+    safeAssert(record.envelope.ok === true && record.envelope.valid === true, `${label} raw CLI response did not report valid=true`)
+    safeAssert(result.success === true, `${label} expected plugin config test to succeed`)
+    safeAssert(result.data?.valid === true, `${label} plugin result data.valid must be true`)
+    safeAssert(typeof result.data?.file === 'string' && result.data.file.length > 0, `${label} plugin result must include validated file path`)
+  } else {
+    const expectedExitCode = OFFICIAL_CONFIG_TEST_EXIT_CODES[expected.code]
+    safeAssert(
+      typeof expectedExitCode === 'number' && record.exitCode === expectedExitCode,
+      `${label} exit code did not match official Fast-Https exit code for ${expected.code} (expected ${expectedExitCode})`,
+    )
+    safeAssert(
+      record.envelope.ok === false && record.envelope.errorCode === expected.code,
+      `${label} raw CLI business error code did not match expected ${expected.code}`,
+    )
+    safeAssert(result.success === false, `${label} expected plugin config test to report business error ${expected.code}`)
+    safeAssert(result.error?.code === expected.code, `${label} plugin error code did not match expected ${expected.code}`)
+    safeAssert(typeof result.error?.message === 'string' && result.error.message.length > 0, `${label} plugin error message must be non-empty`)
+  }
+
+  safeAssert(renderedText.includes('[untrusted data]'), `${label} render must include [untrusted data] marker`)
+  safeAssert(renderedText.includes(env.cfg.serverId), `${label} render must include target server id`)
+}
+
+/**
+ * Check whether an absolute path exists and is executable locally.
+ *
+ * @param {string} filePath
+ * @returns {Promise<boolean>}
+ */
+async function hasLocalExecutable(filePath) {
+  try {
+    const info = await stat(filePath)
+    if (!info.isFile()) return false
+    await access(filePath, fsConstants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * RSSH-06 verification runner: dual local + SSH configuration preserves strict
+ * server_id routing with zero silent fallback.
+ */
+export async function runRssh06DualRouting(env) {
+  const serverTool = env.ctx.registered.get('fast_https_server')
+  const serviceTool = env.ctx.registered.get('fast_https_service')
+
+  // 1. list shows both local and ssh targets without launching subprocesses.
+  const listed = await serverTool.execute({ action: 'list' }, { signal: env.signal })
+  renderAndCheckNoLeak(serverTool, { action: 'list' }, listed, env.cfg, 'RSSH-06 list')
+  safeAssert(listed.success === true, 'RSSH-06 list must succeed')
+  safeAssert(
+    Array.isArray(listed.data?.servers)
+      && listed.data.servers.length === 2
+      && listed.data.servers[0]?.id === env.cfg.localServerId
+      && listed.data.servers[0]?.mode === 'local'
+      && listed.data.servers[1]?.id === env.cfg.serverId
+      && listed.data.servers[1]?.mode === 'ssh',
+    'RSSH-06 list must return paired local and ssh targets',
+  )
+  safeAssert(env.subprocess.spawnCalls.length === 0, 'RSSH-06 list must not spawn subprocesses')
+
+  // 2. Multi-server setup must refuse omitted server id even when defaultServer is set.
+  let refusedError = null
+  try {
+    await serviceTool.execute({ action: 'status' }, { signal: env.signal })
+  } catch (error) {
+    refusedError = error
+  }
+  safeAssert(
+    refusedError !== null && refusedError.name === 'ToolTargetError' && refusedError.code === 'SERVER_REQUIRED',
+    'RSSH-06 omitted server id in multi-server setup must throw ToolTargetError(SERVER_REQUIRED)',
+  )
+  safeAssert(env.subprocess.spawnCalls.length === 0, 'RSSH-06 refused multi-server call must not spawn subprocesses')
+
+  // 3. Explicit SSH server id routes strictly through OpenSSH to the isolated target.
+  await runRssh02Probe(env, 'RSSH-06 ssh probe')
+
+  // 4. Explicit local server id routes strictly to local CLI without falling back to SSH.
+  const recordCountBeforeLocal = env.subprocess.executionRecords.length
+  const spawnCountBeforeLocal = env.subprocess.spawnCalls.length
+  const localCliAvailable = await hasLocalExecutable(env.cfg.localCliPath)
+  const localArgs = { action: 'probe', server: env.cfg.localServerId }
+  const localProbe = await serverTool.execute(localArgs, { signal: env.signal })
+  renderAndCheckNoLeak(serverTool, localArgs, localProbe, env.cfg, 'RSSH-06 local probe')
+  safeAssert(localProbe.server_id === env.cfg.localServerId, 'RSSH-06 local probe returned unexpected server_id')
+
+  const localRecords = env.subprocess.executionRecords.slice(recordCountBeforeLocal)
+  if (localCliAvailable) {
+    safeAssert(localProbe.success === true, 'RSSH-06 local probe must succeed when local CLI exists')
+    safeAssert(typeof localProbe.data?.cli_version === 'string' && localProbe.data.cli_version.length > 0, 'RSSH-06 local probe must return cli_version')
+    safeAssert(localRecords.length === 1 && localRecords[0].transport === 'local', 'RSSH-06 local probe must execute over local transport')
+    safeAssert(localRecords[0].localExecutable === env.cfg.localCliPath, 'RSSH-06 local probe must invoke configured localCliPath')
+  } else {
+    safeAssert(localProbe.success === false && localProbe.error?.code === 'CLI_NOT_FOUND', 'RSSH-06 missing local CLI must report CLI_NOT_FOUND')
+    safeAssert(env.subprocess.spawnCalls.length === spawnCountBeforeLocal, 'RSSH-06 missing local CLI must not spawn SSH or fall back')
+    safeAssert(localRecords.length === 0, 'RSSH-06 missing local CLI must record zero subprocess executions')
+  }
+}
+
+/**
+ * RSSH-07 verification runner: full real SSH tool chain must succeed (and match
+ * strict config test business expectations) while proving zero sensitive leak
+ * across all tool outputs and rendered text, backed by real execution evidence.
+ */
+export async function runRssh07NoLeakAudit(env) {
+  const startRecords = env.subprocess.executionRecords.length
+
+  await runRssh01ServerList(env)
+  await runRssh02Probe(env, 'RSSH-07 server.probe')
+  await runRssh03Info(env, 'RSSH-07 server.info')
+  await runRssh04ServiceStatus(env, 'RSSH-07 service.status')
+  await runRssh05ConfigTest(env, 'RSSH-07 config.test')
+
+  // 0 (list) + 1 (probe) + 2 (info) + 1 (service status) + 1 (config test) = 5 SSH CLI executions.
+  const totalRecords = env.subprocess.executionRecords.slice(startRecords)
+  safeAssert(totalRecords.length === 5, 'RSSH-07 full chain must produce exactly 5 SSH CLI execution records')
+  for (const record of totalRecords) {
+    safeAssert(record.transport === 'ssh', 'RSSH-07 every execution record must use SSH transport')
   }
 }

@@ -7,15 +7,15 @@
  */
 
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
-import { access, chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
-import { constants as fsConstants } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { apply, Config } from '../index.js'
+import { Config } from '../index.js'
 import { parseCliEnvelope } from '../lib/cli/envelope.js'
 import { ServerRegistry } from '../lib/service.js'
+import { createRealSubprocess, mountPluginForTest } from './real-subprocess-helper.js'
 
 const ENABLED = process.env.FAST_HTTPS_REAL_CLI === '1'
 const CLI_PATH = process.env.FAST_HTTPS_CLI_PATH || '/usr/bin/fast-https'
@@ -23,132 +23,26 @@ const SKIP_REASON = ENABLED
   ? false
   : 'Set FAST_HTTPS_REAL_CLI=1 to run real Fast-Https CLI integration tests'
 
-/**
- * Minimal real `ctx.subprocess` adapter backed by `node:child_process` without
- * a shell. Matches the DSH subprocess runtime contract used by `spawnCollected`.
- */
-function createRealSubprocess() {
-  return {
-    async resolveExecutable(command, _env, signal) {
-      signal?.throwIfAborted?.()
-      if (!isAbsolute(command)) {
-        throw new Error(`expected an absolute executable path in integration test, got ${command}`)
-      }
-      const info = await stat(command)
-      if (!info.isFile()) throw new Error(`${command} is not a file`)
-      await access(command, fsConstants.X_OK)
-      return command
-    },
-    spawn({ argv, cwd, stdio, signal }) {
-      signal?.throwIfAborted?.()
-      const maxStdout = typeof stdio?.stdout === 'object' ? stdio.stdout.maxBytes : 262144
-      const maxStderr = typeof stdio?.stderr === 'object' ? stdio.stderr.maxBytes : 262144
-      const child = spawn(argv[0], argv.slice(1), {
-        cwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        shell: false,
-      })
-      const stdoutChunks = []
-      const stderrChunks = []
-      let stdoutBytes = 0
-      let stderrBytes = 0
-      let stdoutLossy = false
-      let stderrLossy = false
-
-      child.stdout.on('data', (chunk) => {
-        stdoutBytes += chunk.length
-        if (stdoutBytes <= maxStdout) stdoutChunks.push(chunk)
-        else stdoutLossy = true
-      })
-      child.stderr.on('data', (chunk) => {
-        stderrBytes += chunk.length
-        if (stderrBytes <= maxStderr) stderrChunks.push(chunk)
-        else stderrLossy = true
-      })
-
-      const terminate = () => {
-        if (child.exitCode === null && child.signalCode === null) {
-          child.kill('SIGTERM')
-        }
-      }
-      signal?.addEventListener('abort', terminate, { once: true })
-
-      const done = new Promise((resolve, reject) => {
-        child.once('error', (error) => {
-          signal?.removeEventListener('abort', terminate)
-          reject(error)
-        })
-        child.once('close', (exitCode, termSignal) => {
-          signal?.removeEventListener('abort', terminate)
-          resolve({ exitCode, signal: termSignal })
-        })
-      })
-
-      return {
-        done,
-        terminate,
-        collected: {
-          stdout: {
-            readFrom: () => ({
-              text: Buffer.concat(stdoutChunks).toString('utf8'),
-              nextOffset: stdoutBytes,
-              lossy: stdoutLossy,
-            }),
-          },
-          stderr: {
-            readFrom: () => ({
-              text: Buffer.concat(stderrChunks).toString('utf8'),
-              nextOffset: stderrBytes,
-              lossy: stderrLossy,
-            }),
-          },
-        },
-      }
-    },
-  }
-}
-
 function mountPlugin(subprocess) {
-  const registered = new Map()
-  const effects = []
-  const ctx = {
-    registered,
-    tools: {
-      register(definition) {
-        registered.set(definition.name, definition)
-        return () => registered.delete(definition.name)
-      },
+  return mountPluginForTest({
+    subprocess,
+    config: {
+      defaultServer: '',
+      commandTimeoutSecs: 30,
+      servers: [{
+        id: 'local-lab',
+        label: '本机实验站',
+        mode: 'local',
+        cliPath: CLI_PATH,
+        allow: { read: true, writeConfig: false, lifecycle: false },
+      }],
     },
-    effect(factory) {
-      effects.push(factory())
-    },
-    get(service) {
-      return service === 'subprocess' ? subprocess : undefined
-    },
-    logger() {
-      return { info() {}, warn() {}, error() {} }
-    },
-    teardown() {
-      for (const dispose of effects) if (typeof dispose === 'function') dispose()
-    },
-  }
-  const config = Config({
-    defaultServer: '',
-    commandTimeoutSecs: 30,
-    servers: [{
-      id: 'local-lab',
-      label: '本机实验站',
-      mode: 'local',
-      cliPath: CLI_PATH,
-      allow: { read: true, writeConfig: false, lifecycle: false },
-    }],
   })
-  apply(ctx, config)
-  return ctx
 }
 
 test('REAL-CLI-01 plugin mounts and executes list, probe, info, service status, and config test against real fast-https', { skip: SKIP_REASON }, async () => {
-  const ctx = mountPlugin(createRealSubprocess())
+  const subprocess = createRealSubprocess()
+  const ctx = mountPlugin(subprocess)
   try {
     assert.deepEqual([...ctx.registered.keys()].sort(), [
       'fast_https_cert',
@@ -217,6 +111,7 @@ test('REAL-CLI-01 plugin mounts and executes list, probe, info, service status, 
     assert.match(renderedConfig[0].text, /local-lab/)
   } finally {
     ctx.teardown()
+    await subprocess.cleanup()
   }
 })
 

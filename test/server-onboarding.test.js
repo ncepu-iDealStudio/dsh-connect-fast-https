@@ -205,6 +205,18 @@ test('ONB-A01 create local & SSH servers via trusted refs, update label, remove 
   assert.equal(list0.value.writable, true)
   assert.equal(list0.value.canAttemptWrite, true)
   assert.equal(list0.value.consistencyState, 'healthy')
+  // R04: sshAuthOptions exposes only {id, label} and whitelisted aliases, never file paths
+  assert.deepEqual(list0.value.sshAuthOptions, {
+    identityRefs: [
+      { id: 'ops-ro-ed25519', label: '只读运维密钥' },
+      { id: 'edge-ro-ed25519', label: '边缘只读密钥' },
+    ],
+    hostKeyRefs: [
+      { id: 'corp-known-hosts', label: '企业受信主机记录' },
+    ],
+    allowedAliases: ['stage-web-alias', 'lab-alias'],
+  })
+  assert.doesNotMatch(JSON.stringify(list0.value.sshAuthOptions), /\/srv\/secure\/keys/)
 
   // Create local server
   const localCand = { id: 'local-main', label: '本机节点', mode: 'local', cliPreset: 'default' }
@@ -414,6 +426,24 @@ test('ONB-B01 R01 rejects client privateKeyPath, knownHostsFile, unauthorized re
 
   // Zero subprocess calls across all rejected attempts!
   assert.equal(env.calls.length, 0)
+
+  // Editing Chinese display label only on hand-written SSH target:
+  // no verificationToken needed, zero SSH subprocess, cache & identity/allow preserved.
+  env.registry.versions.set('existing-ssh', 'V1.7.1')
+  const renameRes = await env.rpc('server/update', {
+    id: 'existing-ssh',
+    patch: { label: '手工配置中文显示名' },
+    expectedRevision: rev,
+  }, sig, ownerA)
+  assert.equal(renameRes.ok, true)
+  assert.equal(renameRes.value.invalidatedCache, false)
+  assert.equal(env.calls.length, 0)
+  assert.equal(env.registry.versions.get('existing-ssh'), 'V1.7.1')
+  const rawKept = env.repository.getRawConfig().servers.find((s) => s.id === 'existing-ssh')
+  assert.equal(rawKept.label, '手工配置中文显示名')
+  assert.equal(rawKept.ssh.privateKeyPath, '/manual/admin/key_ed25519')
+  assert.equal(rawKept.ssh.knownHostsFile, '/manual/admin/known_hosts')
+  assert.equal(rawKept.allow.read, true)
   assert.deepEqual(Object.keys(APPROVED_CLI_PRESETS).sort(), ['default', 'usr-bin', 'usr-local-bin'])
 })
 

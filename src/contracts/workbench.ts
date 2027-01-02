@@ -549,6 +549,17 @@ export interface ServerConfigSummary {
 
 export type EditabilityState = 'editable' | 'overridden' | 'unknown' | 'unavailable'
 
+export interface SshAuthOptionItem {
+  id: string
+  label: string
+}
+
+export interface SshAuthOptions {
+  identityRefs: SshAuthOptionItem[]
+  hostKeyRefs: SshAuthOptionItem[]
+  allowedAliases: string[]
+}
+
 export interface ServerConfigSnapshot {
   revision: string
   editabilityState: EditabilityState
@@ -557,6 +568,7 @@ export interface ServerConfigSnapshot {
   consistencyState: 'healthy' | 'inconsistent'
   defaultServer: string
   defaultServerStatus: 'unset' | 'ignored-multi-server' | 'invalid' | 'unknown' | 'not-allowed' | 'valid'
+  sshAuthOptions: SshAuthOptions
   servers: ServerConfigSummary[]
 }
 

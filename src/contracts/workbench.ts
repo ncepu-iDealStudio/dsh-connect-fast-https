@@ -483,3 +483,83 @@ export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
   }
   return false
 }
+
+// ---------- FH-06B Host-Agnostic Server Onboarding Contracts ----------
+
+export type CliPreset = 'default' | 'usr-bin' | 'usr-local-bin'
+
+export type ConnectionTestPhase =
+  | 'idle'
+  | 'validating'
+  | 'testing'
+  | 'success'
+  | 'failed'
+  | 'cancelled'
+  | 'stale'
+
+export type ProbeCheckStatus = 'verified' | 'failed' | 'restricted' | 'not_tested'
+
+export interface ConnectionTestEvidence {
+  connection: 'verified' | 'failed' | 'cancelled' | 'timeout'
+  hostKey: 'verified' | 'changed' | 'unverified' | 'not_applicable' | 'not_tested'
+  cliVersion: string | null
+  serverVersion: string | null
+  versionCompatible: 'compatible' | 'incompatible' | 'unknown'
+  serviceStatus: ProbeCheckStatus
+  configRead: ProbeCheckStatus
+  siteRead: ProbeCheckStatus
+  certRead: ProbeCheckStatus
+  logsRead: ProbeCheckStatus
+}
+
+export interface ConnectionTestResult {
+  status: 'success' | 'failed'
+  evidence: ConnectionTestEvidence
+  verificationToken?: string
+  expiresAt?: number
+  error?: ApiError
+}
+
+export interface ServerConfigSummary {
+  id: string
+  label: string
+  mode: 'local' | 'ssh'
+  cliPreset: CliPreset | 'custom'
+  cliTargetEditable: false
+  commandTimeoutSecs: number
+  isDefaultServer: boolean
+  editable: boolean
+  overrideLayer?: 'home' | 'cli'
+  generation: number
+  access: {
+    read: boolean
+    hasElevatedPermissions: boolean
+  }
+  ssh?: {
+    host: string
+    port: number
+    user: string
+    connectTimeoutSecs: number
+    authMode: 'isolated-key' | 'host-config-or-agent'
+    hasIdentityRef: boolean
+    hasHostKeyFile: boolean
+    hostKeyPolicy: 'strict'
+  }
+}
+
+export interface ServerConfigSnapshot {
+  revision: string
+  writable: boolean
+  consistencyState: 'healthy' | 'inconsistent'
+  defaultServer: string
+  defaultServerStatus: 'unset' | 'ignored-multi-server' | 'invalid' | 'unknown' | 'not-allowed' | 'valid'
+  servers: ServerConfigSummary[]
+}
+
+export interface ServerMutationResponse {
+  snapshot: ServerConfigSnapshot
+  committed: boolean
+  cancelledAfterCommit?: boolean
+  invalidatedCache?: boolean
+  clearedDefaultServer?: boolean
+}

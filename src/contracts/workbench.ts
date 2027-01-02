@@ -547,9 +547,13 @@ export interface ServerConfigSummary {
   }
 }
 
+export type EditabilityState = 'editable' | 'overridden' | 'unknown' | 'unavailable'
+
 export interface ServerConfigSnapshot {
   revision: string
+  editabilityState: EditabilityState
   writable: boolean
+  canAttemptWrite: boolean
   consistencyState: 'healthy' | 'inconsistent'
   defaultServer: string
   defaultServerStatus: 'unset' | 'ignored-multi-server' | 'invalid' | 'unknown' | 'not-allowed' | 'valid'

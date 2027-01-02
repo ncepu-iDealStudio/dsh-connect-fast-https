@@ -19,12 +19,13 @@ import { registerTools } from '../lib/tools.js'
 import { ConnectionTester, VerificationTicketStore } from '../lib/onboarding/connection-tester.js'
 import { DshConfigEditorRepository } from '../lib/onboarding/repository.js'
 import { ServerOnboardingService } from '../lib/onboarding/service.js'
+import { TrustedSshIdentityCatalog } from '../lib/onboarding/validation.js'
 
 const ENABLED = process.env.FAST_HTTPS_RUN_REAL_CONFIG_EDITOR_TEST === '1'
 const DSH_ROOT = process.env.FAST_HTTPS_DSH_NODE_MODULES
   ?? '/home/dailen/.nvm/versions/node/v24.22.3/lib/node_modules/@deepseek-ai/dsh/node_modules'
 
-const ownerPeer = { id: 'real-ce-owner', principal: { kind: 'owner', id: 'owner' } }
+const ownerPeer = { id: 'real-ce-owner', principal: { kind: 'owner' } }
 
 test(
   'REAL-CE-01 ConfigEditor persists (0600), reloads in-place without restarting fibers, rejects bad config before disk write, and syncs AI tools',
@@ -158,6 +159,9 @@ test(
         registry: fhState.registry,
         repository,
         tester,
+        identityCatalog: new TrustedSshIdentityCatalog({
+          identities: [{ id: 'lab-key', label: 'Lab', privateKeyPath: '/synth/lab_ed25519' }],
+        }),
       })
 
       // Register AI tools on shared registry
@@ -169,11 +173,16 @@ test(
         },
       }, fhState.registry)
 
-      // 1) Add new SSH server through real ConfigEditor
+      // 1) ConfigEditor cannot pre-determine CLI overlays -> honest editabilityState='unknown'
       const snap0 = await service.configList(ownerPeer)
+      assert.equal(snap0.editabilityState, 'unknown')
+      assert.equal(snap0.writable, false)
+      assert.equal(snap0.canAttemptWrite, true)
+
+      // 2) Add new SSH server via trusted identityRefId through real ConfigEditor
       const sshPayload = {
         mode: 'ssh',
-        ssh: { host: '203.0.113.20', port: 2222, user: 'fhreader', connectTimeoutSecs: 10 },
+        ssh: { host: '203.0.113.20', port: 2222, user: 'fhreader', authMode: 'identity-ref', identityRefId: 'lab-key', connectTimeoutSecs: 10 },
       }
       const tested = await service.testConnection(sshPayload, new AbortController().signal, ownerPeer)
       assert.equal(tested.status, 'success')
@@ -184,6 +193,10 @@ test(
       }, new AbortController().signal, ownerPeer)
       assert.equal(created.committed, true)
       assert.equal(statSync(patchPath).mode & 0o777, 0o600)
+
+      // Verify persisted & runtime revisions match
+      assert.equal(fhState.registry.getRevision(), created.snapshot.revision)
+      assert.equal(repository.readSnapshot().revision, created.snapshot.revision)
 
       // Zero restart for both plugin and sibling
       assert.equal(ctx.get('ceFh').uid, fhUidBefore)
